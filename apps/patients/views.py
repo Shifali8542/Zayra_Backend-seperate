@@ -179,3 +179,71 @@ def diagnosis_summary(request):
         "total_records": ECGRecord.objects.count(),
         "by_diagnosis": list(summary),
     })
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def patient_clinical_info(request, patient_id):
+    """
+    GET /api/v1/patients/<patient_id>/clinical-info/
+    GET /api/v1/patients/<patient_id>/clinical-info/?record_id=5
+
+    Returns full clinical summary + ECG analysis (heart rate, HRV, etc.)
+    """
+    from apps.patients.utils.ecg_analyzer import analyze_ecg_signal
+    import wfdb
+
+    try:
+        patient = Patient.objects.get(id=patient_id)
+    except Patient.DoesNotExist:
+        return Response(
+            {"error": "Patient not found"},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+
+    record_id = request.query_params.get("record_id")
+    if record_id:
+        ecg_record = patient.ecg_records.filter(id=record_id).first()
+    else:
+        ecg_record = patient.ecg_records.first()
+
+    if not ecg_record:
+        return Response(
+            {"error": "ECG record not found"},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+
+    # Analyze the ECG signal for heart rate metrics
+    ecg_analysis = {}
+    try:
+        signals, fields = wfdb.rdsamp(ecg_record.file_path)
+        # Use Lead II for analysis (most reliable for R-peak detection)
+        channel_names = fields.get("sig_name", [])
+        lead_index = 1  # Default to second channel
+        if "ii" in channel_names:
+            lead_index = channel_names.index("ii")
+
+        lead_signal = signals[:, lead_index]
+        sampling_rate = int(fields.get("fs", 1000))
+        ecg_analysis = analyze_ecg_signal(lead_signal, sampling_rate=sampling_rate)
+        # Don't return raw r_peaks list (too large)
+        ecg_analysis.pop("r_peaks", None)
+    except Exception as e:
+        ecg_analysis = {"error": f"Analysis failed: {str(e)}"}
+
+    return Response({
+        "patient_code": patient.patient_code,
+        "record_name": ecg_record.record_name,
+        "demographics": {
+            "age": patient.age,
+            "sex": patient.sex,
+            "diagnosis": patient.diagnosis,
+        },
+        "clinical_summary": patient.extra_info or {},
+        "ecg_analysis": ecg_analysis,
+        "record_info": {
+            "sampling_rate": ecg_record.sampling_rate,
+            "num_channels": ecg_record.num_channels,
+            "duration_seconds": ecg_record.duration_seconds,
+            "channel_names": ecg_record.channel_names,
+        },
+    })

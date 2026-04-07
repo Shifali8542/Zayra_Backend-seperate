@@ -89,47 +89,12 @@ class Command(BaseCommand):
         ))
 
     def _parse_header(self, hea_path):
-        age = None
-        sex = None
-        diagnosis = None
-        extra = {}
-
-        if not os.path.exists(hea_path):
-            return age, sex, diagnosis, extra
-
-        try:
-            with open(hea_path, "r") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line.startswith("#"):
-                        continue
-                    comment = line.lstrip("#").strip()
-                    cl = comment.lower()
-
-                    if cl.startswith("age"):
-                        parts = comment.split(":", 1) if ":" in comment else comment.split(" ", 1)
-                        if len(parts) > 1:
-                            try:
-                                age = int(parts[1].strip())
-                            except ValueError:
-                                extra["age_raw"] = parts[1].strip()
-
-                    elif cl.startswith("sex"):
-                        parts = comment.split(":", 1) if ":" in comment else comment.split(" ", 1)
-                        if len(parts) > 1:
-                            sex = parts[1].strip()
-
-                    elif "reason for admission" in cl:
-                        parts = comment.split(":", 1)
-                        if len(parts) > 1:
-                            diagnosis = parts[1].strip()
-
-                    elif cl.startswith("medication") or cl.startswith("history"):
-                        parts = comment.split(":", 1)
-                        if len(parts) > 1:
-                            key = parts[0].strip().lower().replace(" ", "_")
-                            extra[key] = parts[1].strip()
-        except Exception:
-            pass
-
-        return age, sex, diagnosis, extra
+        """Use the smart header parser to extract all clinical data."""
+        from apps.patients.utils.header_parser import parse_header_file
+        result = parse_header_file(hea_path)
+        return (
+            result["age"],
+            result["sex"],
+            result["diagnosis"],
+            result["extra_info"],
+        )

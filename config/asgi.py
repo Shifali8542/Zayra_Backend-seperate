@@ -1,16 +1,29 @@
 """
-ASGI config for config project.
-
-It exposes the ASGI callable as a module-level variable named ``application``.
-
-For more information on this file, see
-https://docs.djangoproject.com/en/6.0/howto/deployment/asgi/
+ASGI config for ZAYRA project.
+Handles both HTTP and WebSocket protocols.
 """
-
 import os
 
 from django.core.asgi import get_asgi_application
 
-os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
+# Set Django settings BEFORE importing anything else
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
 
-application = get_asgi_application()
+# Initialize Django ASGI app first (this sets up Django properly)
+django_asgi_app = get_asgi_application()
+
+# Now import Channels — must be after Django setup
+from channels.routing import ProtocolTypeRouter, URLRouter
+from channels.auth import AuthMiddlewareStack
+from config.routing import websocket_urlpatterns
+
+# Main application — routes requests by protocol type
+application = ProtocolTypeRouter({
+    # HTTP requests → Django's normal views
+    "http": django_asgi_app,
+
+    # WebSocket requests → Our consumers
+    "websocket": AuthMiddlewareStack(
+        URLRouter(websocket_urlpatterns)
+    ),
+})

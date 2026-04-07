@@ -8,4 +8,5 @@ urlpatterns = [
     path("<int:patient_id>/", views.patient_detail, name="patient-detail"),
     path("<int:patient_id>/records/", views.patient_records, name="patient-records"),
     path("<int:patient_id>/waveform/", views.patient_waveform, name="patient-waveform"),
+    path("<int:patient_id>/clinical-info/", views.patient_clinical_info, name="patient-clinical-info"),
 ]
