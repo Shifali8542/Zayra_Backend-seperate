@@ -1,0 +1,30 @@
+from rest_framework import serializers
+from .models import Patient, ECGRecord
+class ECGRecordSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ECGRecord
+        fields = [
+            "id", "record_name", "sampling_rate", "num_channels",
+            "channel_names", "num_samples", "duration_seconds",
+        ]
+
+
+class PatientListSerializer(serializers.ModelSerializer):
+    record_count = serializers.IntegerField(source="ecg_records.count", read_only=True)
+
+    class Meta:
+        model = Patient
+        fields = [
+            "id", "patient_code", "age", "sex", "diagnosis", "record_count",
+        ]
+
+
+class PatientDetailSerializer(serializers.ModelSerializer):
+    ecg_records = ECGRecordSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Patient
+        fields = [
+            "id", "patient_code", "age", "sex", "diagnosis",
+            "extra_info", "ecg_records",
+        ]

@@ -1,0 +1,181 @@
+import wfdb
+from rest_framework import status
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
+
+from .models import Patient, ECGRecord
+from .serializers import PatientListSerializer, PatientDetailSerializer
+
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def patient_list(request):
+    """
+    GET /api/v1/patients/
+    GET /api/v1/patients/?search=patient001
+    GET /api/v1/patients/?diagnosis=Myocardial infarction
+    GET /api/v1/patients/?sex=male
+    """
+    queryset = Patient.objects.prefetch_related("ecg_records").all()
+
+    # Search by patient_code or diagnosis
+    search = request.query_params.get("search")
+    if search:
+        queryset = queryset.filter(
+            patient_code__icontains=search
+        ) | queryset.filter(
+            diagnosis__icontains=search
+        )
+
+    # Filter by diagnosis
+    diagnosis = request.query_params.get("diagnosis")
+    if diagnosis:
+        queryset = queryset.filter(diagnosis__icontains=diagnosis)
+
+    # Filter by sex
+    sex = request.query_params.get("sex")
+    if sex:
+        queryset = queryset.filter(sex__iexact=sex)
+
+    serializer = PatientListSerializer(queryset, many=True)
+    return Response({
+        "count": queryset.count(),
+        "results": serializer.data,
+    })
+
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def patient_detail(request, patient_id):
+    """
+    GET /api/v1/patients/<patient_id>/
+    """
+    try:
+        patient = Patient.objects.prefetch_related("ecg_records").get(id=patient_id)
+    except Patient.DoesNotExist:
+        return Response(
+            {"error": "Patient not found"},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+
+    serializer = PatientDetailSerializer(patient)
+    return Response(serializer.data)
+
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def patient_waveform(request, patient_id):
+    """
+    GET /api/v1/patients/<patient_id>/waveform/
+    GET /api/v1/patients/<patient_id>/waveform/?record_id=5
+    GET /api/v1/patients/<patient_id>/waveform/?channels=i,ii,iii
+    GET /api/v1/patients/<patient_id>/waveform/?downsample=4
+    """
+    try:
+        patient = Patient.objects.get(id=patient_id)
+    except Patient.DoesNotExist:
+        return Response(
+            {"error": "Patient not found"},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+
+    record_id = request.query_params.get("record_id")
+
+    if not record_id:
+        ecg_record = patient.ecg_records.first()
+    else:
+        ecg_record = patient.ecg_records.filter(id=record_id).first()
+
+    if not ecg_record:
+        return Response(
+            {"error": "ECG record not found"},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+
+    try:
+        signals, fields = wfdb.rdsamp(ecg_record.file_path)
+    except Exception as e:
+        return Response(
+            {"error": f"Could not read waveform: {str(e)}"},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
+
+    # Downsample for performance (default 4x)
+    downsample = int(request.query_params.get("downsample", 4))
+    if downsample > 1:
+        signals = signals[::downsample]
+
+    # Optional channel filtering
+    channel_names = fields.get("sig_name", [])
+    requested_channels = request.query_params.get("channels")
+
+    if requested_channels:
+        requested = requested_channels.split(",")
+        indices = [i for i, name in enumerate(channel_names) if name in requested]
+        signals = signals[:, indices]
+        channel_names = [channel_names[i] for i in indices]
+
+    # Build waveform data
+    waveform_data = {}
+    for i, name in enumerate(channel_names):
+        waveform_data[name] = signals[:, i].tolist()
+
+    return Response({
+        "patient_code": patient.patient_code,
+        "record_name": ecg_record.record_name,
+        "diagnosis": patient.diagnosis,
+        "age": patient.age,
+        "sex": patient.sex,
+        "sampling_rate": fields.get("fs"),
+        "effective_sampling_rate": fields.get("fs", 1000) / downsample,
+        "num_samples": len(signals),
+        "duration_seconds": ecg_record.duration_seconds,
+        "channel_names": channel_names,
+        "waveforms": waveform_data,
+    })
+
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def patient_records(request, patient_id):
+    """
+    GET /api/v1/patients/<patient_id>/records/
+    """
+    try:
+        patient = Patient.objects.get(id=patient_id)
+    except Patient.DoesNotExist:
+        return Response(
+            {"error": "Patient not found"},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+
+    records = patient.ecg_records.all()
+    from .serializers import ECGRecordSerializer
+    serializer = ECGRecordSerializer(records, many=True)
+    return Response({
+        "patient_code": patient.patient_code,
+        "count": records.count(),
+        "records": serializer.data,
+    })
+
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def diagnosis_summary(request):
+    """
+    GET /api/v1/patients/summary/
+    Returns count of patients per diagnosis.
+    """
+    from django.db.models import Count
+    summary = (
+        Patient.objects
+        .values("diagnosis")
+        .annotate(count=Count("id"))
+        .order_by("-count")
+    )
+    return Response({
+        "total_patients": Patient.objects.count(),
+        "total_records": ECGRecord.objects.count(),
+        "by_diagnosis": list(summary),
+    })
