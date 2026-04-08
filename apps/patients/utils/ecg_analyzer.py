@@ -129,6 +129,27 @@ def compute_live_bpm(
     return result
 
 
+def convert_raw_to_mv(
+    signal: np.ndarray,
+    adc_gain: float,
+    baseline: float,
+) -> np.ndarray:
+    """
+    Convert raw ADC integer samples to millivolts (mV).
+
+    Formula: mV = (raw - baseline) / adc_gain
+
+    Args:
+        signal: Raw integer samples from PTB file
+        adc_gain: ADC gain from WFDB header (units per mV)
+        baseline: Baseline offset from WFDB header
+
+    Returns:
+        numpy array in millivolts
+    """
+    return (signal.astype(np.float64) - baseline) / adc_gain
+
+
 def _classify_rhythm(bpm: Optional[float]) -> str:
     """Basic rhythm classification based on heart rate."""
     if bpm is None:

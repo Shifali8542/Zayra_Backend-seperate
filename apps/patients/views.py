@@ -94,7 +94,13 @@ def patient_waveform(request, patient_id):
         )
 
     try:
-        signals, fields = wfdb.rdsamp(ecg_record.file_path)
+        record = wfdb.rdrecord(ecg_record.file_path)
+        signals = record.p_signal   # physical units (mV)
+        fields = {
+            "fs": record.fs,
+            "sig_name": record.sig_name,
+            "units": record.units,
+        }
     except Exception as e:
         return Response(
             {"error": f"Could not read waveform: {str(e)}"},
@@ -116,10 +122,10 @@ def patient_waveform(request, patient_id):
         signals = signals[:, indices]
         channel_names = [channel_names[i] for i in indices]
 
-    # Build waveform data
+    # Build waveform data — values are already in mV from wfdb.rdrecord
     waveform_data = {}
     for i, name in enumerate(channel_names):
-        waveform_data[name] = signals[:, i].tolist()
+        waveform_data[name] = [round(float(v), 4) for v in signals[:, i]]
 
     return Response({
         "patient_code": patient.patient_code,
@@ -132,7 +138,18 @@ def patient_waveform(request, patient_id):
         "num_samples": len(signals),
         "duration_seconds": ecg_record.duration_seconds,
         "channel_names": channel_names,
+        "units": fields.get("units", []),
         "waveforms": waveform_data,
+        # Grid calibration — same standard as WebSocket stream
+        "grid": {
+            "paper_speed_mm_per_sec": 25,
+            "amplitude_mm_per_mv": 10,
+            "small_box_ms": 40,
+            "large_box_ms": 200,
+            "small_box_mv": 0.1,
+            "large_box_mv": 0.5,
+        },
+        "recommended_display_seconds": 10,  # static view shows full 10-sec snapshot
     })
 
 
@@ -179,6 +196,77 @@ def diagnosis_summary(request):
         "total_records": ECGRecord.objects.count(),
         "by_diagnosis": list(summary),
     })
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def patient_ecg_report(request, patient_id):
+    """
+    GET /api/v1/patients/<patient_id>/report/
+    GET /api/v1/patients/<patient_id>/report/?record_id=5
+
+    Returns a downloadable 12-lead ECG PDF report.
+    """
+    from apps.patients.utils.pdf_generator import generate_ecg_pdf
+    from apps.patients.utils.ecg_analyzer import analyze_ecg_signal
+    from django.http import HttpResponse
+
+    try:
+        patient = Patient.objects.get(id=patient_id)
+    except Patient.DoesNotExist:
+        return Response({"error": "Patient not found"}, status=status.HTTP_404_NOT_FOUND)
+
+    record_id = request.query_params.get("record_id")
+    ecg_record = (
+        patient.ecg_records.filter(id=record_id).first()
+        if record_id
+        else patient.ecg_records.first()
+    )
+
+    if not ecg_record:
+        return Response({"error": "ECG record not found"}, status=status.HTTP_404_NOT_FOUND)
+
+    try:
+        record = wfdb.rdrecord(ecg_record.file_path)
+        signals = record.p_signal
+        channel_names = record.sig_name
+        sampling_rate = int(record.fs)
+    except Exception as e:
+        return Response({"error": f"Could not read ECG: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    # Get ECG metrics for header
+    bpm, rhythm, hrv_ms = None, None, None
+    try:
+        lead_index = channel_names.index("ii") if "ii" in channel_names else 1
+        analysis = analyze_ecg_signal(signals[:, lead_index], sampling_rate=sampling_rate)
+        bpm     = analysis.get("heart_rate_bpm")
+        rhythm  = analysis.get("rhythm")
+        hrv_ms  = analysis.get("hrv_ms")
+    except Exception:
+        pass
+
+    try:
+        pdf_bytes = generate_ecg_pdf(
+            signals=signals,
+            channel_names=channel_names,
+            sampling_rate=sampling_rate,
+            patient_code=patient.patient_code,
+            record_name=ecg_record.record_name,
+            diagnosis=patient.diagnosis,
+            age=patient.age,
+            sex=patient.sex,
+            bpm=bpm,
+            rhythm=rhythm,
+            hrv_ms=hrv_ms,
+        )
+    except Exception as e:
+        return Response({"error": f"PDF generation failed: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    filename = f"ECG_{patient.patient_code}_{ecg_record.record_name}.pdf"
+    response = HttpResponse(pdf_bytes, content_type="application/pdf")
+    response["Content-Disposition"] = f'attachment; filename="{filename}"'
+    response["Access-Control-Expose-Headers"] = "Content-Disposition"
+    return response
+
 
 @api_view(["GET"])
 @permission_classes([AllowAny])

@@ -9,7 +9,7 @@ import wfdb
 from channels.generic.websocket import AsyncWebsocketConsumer
 from channels.db import database_sync_to_async
 from .models import Patient, ECGRecord
-from .utils.ecg_analyzer import compute_live_bpm
+from .utils.ecg_analyzer import compute_live_bpm, convert_raw_to_mv
 
 
 class ECGStreamConsumer(AsyncWebsocketConsumer):
@@ -112,28 +112,55 @@ class ECGStreamConsumer(AsyncWebsocketConsumer):
         self.record_info = record_info
         # wfdb is sync — run in thread pool to not block the event loop
         loop = asyncio.get_event_loop()
-        signals, fields = await loop.run_in_executor(
-            None, wfdb.rdsamp, record_info["file_path"]
+        record = await loop.run_in_executor(
+            None, wfdb.rdrecord, record_info["file_path"]
         )
-        self.signals = signals
-        self.fields = fields
+        # Store raw signals (integers) and the full record object
+        self.record = record
+        self.signals = record.p_signal   # already in physical units (mV) via wfdb
+        self.fields = {
+            "fs": record.fs,
+            "n_sig": record.n_sig,
+            "sig_len": record.sig_len,
+            "sig_name": record.sig_name,
+            "adc_gain": record.adc_gain, 
+            "baseline": record.baseline, 
+            "units": record.units, 
+        }
 
-    # ─── Outgoing messages ───────────────────────────────
+    # Outgoing messages
 
     async def send_metadata(self):
-        """Send initial metadata about the ECG record."""
+        """Send initial metadata about the ECG record + grid calibration info."""
+        fs = self.fields.get("fs")
+        sig_len = self.fields.get("sig_len")
         await self.send(text_data=json.dumps({
             "type": "metadata",
+            # Patient info
             "patient_code": self.record_info["patient_code"],
             "record_name": self.record_info["record_name"],
             "diagnosis": self.record_info["diagnosis"],
             "age": self.record_info["age"],
             "sex": self.record_info["sex"],
-            "sampling_rate": self.fields.get("fs"),
+            # Signal info
+            "sampling_rate": fs,
             "num_channels": self.fields.get("n_sig"),
-            "num_samples": self.fields.get("sig_len"),
+            "num_samples": sig_len,
             "channel_names": self.fields.get("sig_name"),
-            "duration_seconds": round(self.fields.get("sig_len") / self.fields.get("fs"), 2),
+            "units": self.fields.get("units"),
+            "duration_seconds": round(sig_len / fs, 2),
+            # Grid calibration — medical standard values
+            "grid": {
+                "paper_speed_mm_per_sec": 25,       # standard ECG paper speed
+                "amplitude_mm_per_mv": 10,          # standard gain: 10mm = 1mV
+                "small_box_ms": 40,                 # 1 small box = 40ms
+                "large_box_ms": 200,                # 1 large box = 200ms (5 small)
+                "small_box_mv": 0.1,                # 1 small box = 0.1mV
+                "large_box_mv": 0.5,                # 1 large box = 0.5mV
+            },
+            # Display recommendation
+            "recommended_display_seconds": 6,       # show 6 sec rolling window
+            "report_snapshot_seconds": 10,          # standard 10-sec report snapshot
         }))
 
     async def send_error(self, message):
@@ -187,10 +214,14 @@ class ECGStreamConsumer(AsyncWebsocketConsumer):
                 end_pos = min(position + chunk_size, total_samples)
                 chunk_signals = self.signals[position:end_pos]
 
-                # Build chunk data — { channel_name: [samples...] }
+                # Build chunk data in mV — { channel_name: [samples...] }
+                # p_signal from wfdb.rdrecord is already in physical units (mV)
                 chunk_data = {}
                 for i, name in enumerate(channel_names):
-                    chunk_data[name] = chunk_signals[:, i].tolist()
+                    # Round to 4 decimal places — enough precision, saves bandwidth
+                    chunk_data[name] = [
+                        round(float(v), 4) for v in chunk_signals[:, i]
+                    ]
 
                 # Compute live BPM every N chunks (not every chunk — too expensive)
                 chunk_count += 1

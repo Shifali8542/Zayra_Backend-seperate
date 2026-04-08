@@ -15,6 +15,11 @@ class UserProfileSerializer(serializers.ModelSerializer):
 
 class PatientRegistrationSerializer(serializers.ModelSerializer):
     confirm_password = serializers.CharField(write_only=True)
+    date_of_birth = serializers.DateField(
+        input_formats=["%d/%m/%Y", "%Y-%m-%d"],
+        required=False,
+        allow_null=True,
+    )
 
     class Meta:
         model = User
