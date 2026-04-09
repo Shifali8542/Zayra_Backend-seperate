@@ -31,3 +31,31 @@ class ECGRecord(models.Model):
 
     def __str__(self):
         return f"{self.patient.patient_code}/{self.record_name}"
+    
+class AIAnalysisResult(models.Model):
+    """Stores Orinn AI cardiac risk analysis for an ECG record."""
+
+    RISK_CHOICES = [
+        ("Low", "Low"),
+        ("Moderate", "Moderate"),
+        ("High", "High"),
+        ("Critical", "Critical"),
+    ]
+
+    ecg_record = models.OneToOneField(
+        ECGRecord,
+        on_delete=models.CASCADE,
+        related_name="ai_analysis",
+    )
+    risk_level = models.CharField(max_length=20, choices=RISK_CHOICES, null=True, blank=True)
+    risk_score = models.IntegerField(null=True, blank=True)          # 0-100
+    findings = models.JSONField(default=list, blank=True)            # list of strings
+    differential = models.JSONField(default=list, blank=True)        # list of diagnoses
+    narrative = models.TextField(null=True, blank=True)              # clinical summary
+    recommendation = models.TextField(null=True, blank=True)         # what to do next
+    raw_response = models.JSONField(default=dict, blank=True)        # full Orinn response
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"AI Analysis — {self.ecg_record} — {self.risk_level}"

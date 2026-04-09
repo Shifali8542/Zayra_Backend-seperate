@@ -4,8 +4,8 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
-from .models import Patient, ECGRecord
-from .serializers import PatientListSerializer, PatientDetailSerializer
+from .models import Patient, ECGRecord, AIAnalysisResult
+from .serializers import PatientListSerializer, PatientDetailSerializer, AIAnalysisResultSerializer
 
 
 @api_view(["GET"])
@@ -266,6 +266,94 @@ def patient_ecg_report(request, patient_id):
     response["Content-Disposition"] = f'attachment; filename="{filename}"'
     response["Access-Control-Expose-Headers"] = "Content-Disposition"
     return response
+
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def patient_ai_analysis(request, patient_id):
+    """
+    GET /api/v1/patients/<patient_id>/ai-analysis/
+    GET /api/v1/patients/<patient_id>/ai-analysis/?record_id=5
+    GET /api/v1/patients/<patient_id>/ai-analysis/?refresh=true
+
+    Returns Orinn AI cardiac risk analysis.
+    Uses DB cache to avoid repeated API calls — pass ?refresh=true to force re-analysis.
+    """
+    from apps.patients.utils.ecg_analyzer import analyze_ecg_signal
+    from apps.patients.utils.prompt_builder import build_cardiac_prompt
+    from apps.patients.utils.orinn_analyzer import analyze_with_orinn
+
+    try:
+        patient = Patient.objects.get(id=patient_id)
+    except Patient.DoesNotExist:
+        return Response({"error": "Patient not found"}, status=status.HTTP_404_NOT_FOUND)
+
+    record_id = request.query_params.get("record_id")
+    refresh = request.query_params.get("refresh", "false").lower() == "true"
+
+    ecg_record = (
+        patient.ecg_records.filter(id=record_id).first()
+        if record_id
+        else patient.ecg_records.first()
+    )
+    if not ecg_record:
+        return Response({"error": "ECG record not found"}, status=status.HTTP_404_NOT_FOUND)
+
+    # Return cached result unless refresh=true
+    if not refresh:
+        existing = AIAnalysisResult.objects.filter(ecg_record=ecg_record).first()
+        if existing:
+            serializer = AIAnalysisResultSerializer(existing)
+            return Response({"source": "cache", "analysis": serializer.data})
+
+    # Step 1: Read ECG signal
+    try:
+        record = wfdb.rdrecord(ecg_record.file_path)
+        signals = record.p_signal
+        channel_names = record.sig_name
+        sampling_rate = int(record.fs)
+    except Exception as e:
+        return Response({"error": f"Could not read ECG: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    # Step 2: NeuroKit2 analysis
+    ecg_metrics = {}
+    try:
+        lead_index = channel_names.index("ii") if "ii" in channel_names else 1
+        ecg_metrics = analyze_ecg_signal(signals[:, lead_index], sampling_rate=sampling_rate)
+        ecg_metrics.pop("r_peaks", None)
+    except Exception as e:
+        ecg_metrics = {"error": str(e)}
+
+    # Step 3: Build clinical prompt
+    prompt = build_cardiac_prompt(
+        age=patient.age,
+        sex=patient.sex,
+        diagnosis=patient.diagnosis,
+        ecg_metrics=ecg_metrics,
+        extra_info=patient.extra_info,
+    )
+
+    # Step 4: Call Orinn API
+    orinn_result = analyze_with_orinn(prompt)
+    if "error" in orinn_result:
+        return Response({"error": orinn_result["error"]}, status=status.HTTP_502_BAD_GATEWAY)
+
+    # Step 5: Save to DB
+    ai_result, _ = AIAnalysisResult.objects.update_or_create(
+        ecg_record=ecg_record,
+        defaults={
+            "risk_level": orinn_result.get("risk_level"),
+            "risk_score": orinn_result.get("risk_score"),
+            "findings": orinn_result.get("findings", []),
+            "differential": orinn_result.get("differential", []),
+            "narrative": orinn_result.get("narrative"),
+            "recommendation": orinn_result.get("recommendation"),
+            "raw_response": orinn_result,
+        },
+    )
+
+    serializer = AIAnalysisResultSerializer(ai_result)
+    return Response({"source": "orinn", "analysis": serializer.data})
 
 
 @api_view(["GET"])

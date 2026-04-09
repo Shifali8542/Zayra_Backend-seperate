@@ -245,3 +245,8 @@ CHANNEL_LAYERS = {
         "BACKEND": "channels.layers.InMemoryChannelLayer",
     },
 }
+
+# ─── Orinn AI Configuration ──────────────────────────────────
+ORINN_API_KEY = config("ORINN_API_KEY", default="")
+ORINN_BASE_URL = config("ORINN_BASE_URL", default="https://api-call.orinn.ai/v1")
+ORINN_MODEL = "Orinn-1.6"

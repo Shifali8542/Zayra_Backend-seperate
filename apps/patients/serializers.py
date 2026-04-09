@@ -1,5 +1,5 @@
 from rest_framework import serializers
-from .models import Patient, ECGRecord
+from .models import Patient, ECGRecord, AIAnalysisResult
 class ECGRecordSerializer(serializers.ModelSerializer):
     class Meta:
         model = ECGRecord
@@ -27,4 +27,15 @@ class PatientDetailSerializer(serializers.ModelSerializer):
         fields = [
             "id", "patient_code", "age", "sex", "diagnosis",
             "extra_info", "ecg_records",
+        ]
+
+
+class AIAnalysisResultSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AIAnalysisResult
+        fields = [
+            "id", "risk_level", "risk_score",
+            "findings", "differential",
+            "narrative", "recommendation",
+            "created_at",
         ]
