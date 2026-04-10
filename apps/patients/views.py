@@ -1,15 +1,16 @@
 import wfdb
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
 from .models import Patient, ECGRecord, AIAnalysisResult
+from .permissions import IsDoctor, IsPatientWithProfile
 from .serializers import PatientListSerializer, PatientDetailSerializer, AIAnalysisResultSerializer
 
 
 @api_view(["GET"])
-@permission_classes([AllowAny])
+@permission_classes([IsDoctor])
 def patient_list(request):
     """
     GET /api/v1/patients/
@@ -46,7 +47,7 @@ def patient_list(request):
 
 
 @api_view(["GET"])
-@permission_classes([AllowAny])
+@permission_classes([IsDoctor])
 def patient_detail(request, patient_id):
     """
     GET /api/v1/patients/<patient_id>/
@@ -64,7 +65,7 @@ def patient_detail(request, patient_id):
 
 
 @api_view(["GET"])
-@permission_classes([AllowAny])
+@permission_classes([IsDoctor])
 def patient_waveform(request, patient_id):
     """
     GET /api/v1/patients/<patient_id>/waveform/
@@ -154,7 +155,7 @@ def patient_waveform(request, patient_id):
 
 
 @api_view(["GET"])
-@permission_classes([AllowAny])
+@permission_classes([IsDoctor])
 def patient_records(request, patient_id):
     """
     GET /api/v1/patients/<patient_id>/records/
@@ -178,7 +179,7 @@ def patient_records(request, patient_id):
 
 
 @api_view(["GET"])
-@permission_classes([AllowAny])
+@permission_classes([IsDoctor])
 def diagnosis_summary(request):
     """
     GET /api/v1/patients/summary/
@@ -198,7 +199,7 @@ def diagnosis_summary(request):
     })
 
 @api_view(["GET"])
-@permission_classes([AllowAny])
+@permission_classes([IsDoctor])
 def patient_ecg_report(request, patient_id):
     """
     GET /api/v1/patients/<patient_id>/report/
@@ -269,7 +270,7 @@ def patient_ecg_report(request, patient_id):
 
 
 @api_view(["GET"])
-@permission_classes([AllowAny])
+@permission_classes([IsDoctor])
 def patient_ai_analysis(request, patient_id):
     """
     GET /api/v1/patients/<patient_id>/ai-analysis/
@@ -356,8 +357,230 @@ def patient_ai_analysis(request, patient_id):
     return Response({"source": "orinn", "analysis": serializer.data})
 
 
+# ─── Shared helpers ────────────────────────────────────────────────────────────
+
+def _get_ecg_record(patient: Patient, record_id=None):
+    """Return ECGRecord for a patient given optional record_id. Returns first if None."""
+    if record_id:
+        return patient.ecg_records.filter(id=record_id).first()
+    return patient.ecg_records.first()
+
+
+def _require_patient_profile(request):
+    """
+    Returns (patient, None) if the logged-in user has a patient_profile.
+    Returns (None, Response) with 403 if not.
+    """
+    profile = getattr(request.user, "patient_profile", None)
+    if not profile:
+        return None, Response(
+            {"error": "No patient profile linked to this account."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    return profile, None
+
+
+# ─── Patient /me/ endpoints ────────────────────────────────────────────────────
+# All four mirror the doctor endpoints but are locked to request.user.patient_profile.
+# Doctor endpoints stay AllowAny for now — auth can be tightened in production.
+
 @api_view(["GET"])
-@permission_classes([AllowAny])
+@permission_classes([IsAuthenticated])
+def patient_me(request):
+    """
+    GET /api/v1/patients/me/
+    Returns the logged-in patient's own profile + ECG records.
+    """
+    from .serializers import PatientMeSerializer
+    patient, err = _require_patient_profile(request)
+    if err:
+        return err
+
+    serializer = PatientMeSerializer(patient)
+    return Response(serializer.data)
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def patient_me_waveform(request):
+    """
+    GET /api/v1/patients/me/waveform/
+    GET /api/v1/patients/me/waveform/?record_id=5&downsample=4
+    """
+    patient, err = _require_patient_profile(request)
+    if err:
+        return err
+
+    record_id = request.query_params.get("record_id")
+    ecg_record = _get_ecg_record(patient, record_id)
+    if not ecg_record:
+        return Response({"error": "ECG record not found"}, status=status.HTTP_404_NOT_FOUND)
+
+    try:
+        record = wfdb.rdrecord(ecg_record.file_path)
+        signals = record.p_signal
+        channel_names = record.sig_name
+        fields_fs = record.fs
+    except Exception as e:
+        return Response({"error": f"Could not read waveform: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    downsample = int(request.query_params.get("downsample", 4))
+    if downsample > 1:
+        signals = signals[::downsample]
+
+    requested_channels = request.query_params.get("channels")
+    if requested_channels:
+        requested = requested_channels.split(",")
+        indices = [i for i, name in enumerate(channel_names) if name in requested]
+        signals = signals[:, indices]
+        channel_names = [channel_names[i] for i in indices]
+
+    waveform_data = {name: [round(float(v), 4) for v in signals[:, i]]
+                    for i, name in enumerate(channel_names)}
+
+    return Response({
+        "patient_code": patient.patient_code,
+        "record_name": ecg_record.record_name,
+        "diagnosis": patient.diagnosis,
+        "age": patient.age,
+        "sex": patient.sex,
+        "sampling_rate": fields_fs,
+        "effective_sampling_rate": fields_fs / downsample,
+        "num_samples": len(signals),
+        "duration_seconds": ecg_record.duration_seconds,
+        "channel_names": channel_names,
+        "waveforms": waveform_data,
+        "grid": {
+            "paper_speed_mm_per_sec": 25,
+            "amplitude_mm_per_mv": 10,
+            "small_box_ms": 40,
+            "large_box_ms": 200,
+            "small_box_mv": 0.1,
+            "large_box_mv": 0.5,
+        },
+        "recommended_display_seconds": 10,
+    })
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def patient_me_clinical_info(request):
+    """
+    GET /api/v1/patients/me/clinical-info/
+    GET /api/v1/patients/me/clinical-info/?record_id=5
+    """
+    from apps.patients.utils.ecg_analyzer import analyze_ecg_signal
+
+    patient, err = _require_patient_profile(request)
+    if err:
+        return err
+
+    record_id = request.query_params.get("record_id")
+    ecg_record = _get_ecg_record(patient, record_id)
+    if not ecg_record:
+        return Response({"error": "ECG record not found"}, status=status.HTTP_404_NOT_FOUND)
+
+    ecg_analysis = {}
+    try:
+        signals, fields = wfdb.rdsamp(ecg_record.file_path)
+        channel_names = fields.get("sig_name", [])
+        lead_index = channel_names.index("ii") if "ii" in channel_names else 1
+        sampling_rate = int(fields.get("fs", 1000))
+        ecg_analysis = analyze_ecg_signal(signals[:, lead_index], sampling_rate=sampling_rate)
+        ecg_analysis.pop("r_peaks", None)
+    except Exception as e:
+        ecg_analysis = {"error": f"Analysis failed: {str(e)}"}
+
+    return Response({
+        "patient_code": patient.patient_code,
+        "record_name": ecg_record.record_name,
+        "demographics": {
+            "age": patient.age,
+            "sex": patient.sex,
+            "diagnosis": patient.diagnosis,
+        },
+        "clinical_summary": patient.extra_info or {},
+        "ecg_analysis": ecg_analysis,
+        "record_info": {
+            "sampling_rate": ecg_record.sampling_rate,
+            "num_channels": ecg_record.num_channels,
+            "duration_seconds": ecg_record.duration_seconds,
+            "channel_names": ecg_record.channel_names,
+        },
+    })
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def patient_me_ai_analysis(request):
+    """
+    GET /api/v1/patients/me/ai-analysis/
+    GET /api/v1/patients/me/ai-analysis/?record_id=5&refresh=true
+    """
+    from apps.patients.utils.ecg_analyzer import analyze_ecg_signal
+    from apps.patients.utils.prompt_builder import build_cardiac_prompt
+    from apps.patients.utils.orinn_analyzer import analyze_with_orinn
+
+    patient, err = _require_patient_profile(request)
+    if err:
+        return err
+
+    record_id = request.query_params.get("record_id")
+    refresh = request.query_params.get("refresh", "false").lower() == "true"
+    ecg_record = _get_ecg_record(patient, record_id)
+    if not ecg_record:
+        return Response({"error": "ECG record not found"}, status=status.HTTP_404_NOT_FOUND)
+
+    if not refresh:
+        existing = AIAnalysisResult.objects.filter(ecg_record=ecg_record).first()
+        if existing:
+            serializer = AIAnalysisResultSerializer(existing)
+            return Response({"source": "cache", "analysis": serializer.data})
+
+    try:
+        record = wfdb.rdrecord(ecg_record.file_path)
+        signals = record.p_signal
+        channel_names = record.sig_name
+        sampling_rate = int(record.fs)
+    except Exception as e:
+        return Response({"error": f"Could not read ECG: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    ecg_metrics = {}
+    try:
+        lead_index = channel_names.index("ii") if "ii" in channel_names else 1
+        ecg_metrics = analyze_ecg_signal(signals[:, lead_index], sampling_rate=sampling_rate)
+        ecg_metrics.pop("r_peaks", None)
+    except Exception as e:
+        ecg_metrics = {"error": str(e)}
+
+    prompt = build_cardiac_prompt(
+        age=patient.age,
+        sex=patient.sex,
+        diagnosis=patient.diagnosis,
+        ecg_metrics=ecg_metrics,
+        extra_info=patient.extra_info,
+    )
+    orinn_result = analyze_with_orinn(prompt)
+    if "error" in orinn_result:
+        return Response({"error": orinn_result["error"]}, status=status.HTTP_502_BAD_GATEWAY)
+
+    ai_result, _ = AIAnalysisResult.objects.update_or_create(
+        ecg_record=ecg_record,
+        defaults={
+            "risk_level": orinn_result.get("risk_level"),
+            "risk_score": orinn_result.get("risk_score"),
+            "findings": orinn_result.get("findings", []),
+            "differential": orinn_result.get("differential", []),
+            "narrative": orinn_result.get("narrative"),
+            "recommendation": orinn_result.get("recommendation"),
+            "raw_response": orinn_result,
+        },
+    )
+    serializer = AIAnalysisResultSerializer(ai_result)
+    return Response({"source": "orinn", "analysis": serializer.data})
+
+@api_view(["GET"])
+@permission_classes([IsDoctor])
 def patient_clinical_info(request, patient_id):
     """
     GET /api/v1/patients/<patient_id>/clinical-info/
@@ -366,7 +589,6 @@ def patient_clinical_info(request, patient_id):
     Returns full clinical summary + ECG analysis (heart rate, HRV, etc.)
     """
     from apps.patients.utils.ecg_analyzer import analyze_ecg_signal
-    import wfdb
 
     try:
         patient = Patient.objects.get(id=patient_id)
@@ -422,4 +644,247 @@ def patient_clinical_info(request, patient_id):
             "duration_seconds": ecg_record.duration_seconds,
             "channel_names": ecg_record.channel_names,
         },
+    })
+
+
+# ─── Shared private helpers ────────────────────────────────────────────────────
+
+def _get_ecg_record(patient, record_id=None):
+    """Return the ECGRecord for a patient. Uses first record if record_id is None."""
+    if record_id:
+        return patient.ecg_records.filter(id=record_id).first()
+    return patient.ecg_records.first()
+
+
+def _require_patient_profile(request):
+    """
+    Returns (patient, None) if user has a valid linked patient_profile.
+    Returns (None, Response 403) if not.
+    """
+    profile = getattr(request.user, "patient_profile", None)
+    if not profile:
+        return None, Response(
+            {"error": "No patient profile is linked to this account."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    return profile, None
+
+
+# ─── Patient /me/ endpoints ────────────────────────────────────────────────────
+
+@api_view(["GET"])
+@permission_classes([IsPatientWithProfile])
+def patient_me(request):
+    """
+    GET /api/v1/patients/me/
+    Returns logged-in patient's own profile + ECG records.
+    """
+    from .serializers import PatientMeSerializer
+    patient, err = _require_patient_profile(request)
+    if err:
+        return err
+    return Response(PatientMeSerializer(patient).data)
+
+
+@api_view(["GET"])
+@permission_classes([IsPatientWithProfile])
+def patient_me_waveform(request):
+    """
+    GET /api/v1/patients/me/waveform/
+    GET /api/v1/patients/me/waveform/?record_id=5&downsample=4
+    """
+    patient, err = _require_patient_profile(request)
+    if err:
+        return err
+
+    record_id = request.query_params.get("record_id")
+    ecg_record = _get_ecg_record(patient, record_id)
+    if not ecg_record:
+        return Response(
+            {"error": "ECG record not found."},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+
+    try:
+        record = wfdb.rdrecord(ecg_record.file_path)
+        signals = record.p_signal
+        channel_names = record.sig_name
+        fs = record.fs
+    except Exception as e:
+        return Response(
+            {"error": f"Could not read waveform: {str(e)}"},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
+
+    downsample = int(request.query_params.get("downsample", 4))
+    if downsample > 1:
+        signals = signals[::downsample]
+
+    requested_channels = request.query_params.get("channels")
+    if requested_channels:
+        requested = requested_channels.split(",")
+        indices = [i for i, name in enumerate(channel_names) if name in requested]
+        signals = signals[:, indices]
+        channel_names = [channel_names[i] for i in indices]
+
+    waveform_data = {
+        name: [round(float(v), 4) for v in signals[:, i]]
+        for i, name in enumerate(channel_names)
+    }
+
+    return Response({
+        "patient_code": patient.patient_code,
+        "record_name": ecg_record.record_name,
+        "diagnosis": patient.diagnosis,
+        "age": patient.age,
+        "sex": patient.sex,
+        "sampling_rate": fs,
+        "effective_sampling_rate": fs / downsample,
+        "num_samples": len(signals),
+        "duration_seconds": ecg_record.duration_seconds,
+        "channel_names": channel_names,
+        "waveforms": waveform_data,
+        "grid": {
+            "paper_speed_mm_per_sec": 25,
+            "amplitude_mm_per_mv": 10,
+            "small_box_ms": 40,
+            "large_box_ms": 200,
+            "small_box_mv": 0.1,
+            "large_box_mv": 0.5,
+        },
+        "recommended_display_seconds": 10,
+    })
+
+
+@api_view(["GET"])
+@permission_classes([IsPatientWithProfile])
+def patient_me_clinical_info(request):
+    """
+    GET /api/v1/patients/me/clinical-info/
+    GET /api/v1/patients/me/clinical-info/?record_id=5
+    """
+    from apps.patients.utils.ecg_analyzer import analyze_ecg_signal
+
+    patient, err = _require_patient_profile(request)
+    if err:
+        return err
+
+    record_id = request.query_params.get("record_id")
+    ecg_record = _get_ecg_record(patient, record_id)
+    if not ecg_record:
+        return Response(
+            {"error": "ECG record not found."},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+
+    ecg_analysis = {}
+    try:
+        signals, fields = wfdb.rdsamp(ecg_record.file_path)
+        channel_names = fields.get("sig_name", [])
+        lead_index = channel_names.index("ii") if "ii" in channel_names else 1
+        sampling_rate = int(fields.get("fs", 1000))
+        ecg_analysis = analyze_ecg_signal(signals[:, lead_index], sampling_rate=sampling_rate)
+        ecg_analysis.pop("r_peaks", None)
+    except Exception as e:
+        ecg_analysis = {"error": f"Analysis failed: {str(e)}"}
+
+    return Response({
+        "patient_code": patient.patient_code,
+        "record_name": ecg_record.record_name,
+        "demographics": {
+            "age": patient.age,
+            "sex": patient.sex,
+            "diagnosis": patient.diagnosis,
+        },
+        "clinical_summary": patient.extra_info or {},
+        "ecg_analysis": ecg_analysis,
+        "record_info": {
+            "sampling_rate": ecg_record.sampling_rate,
+            "num_channels": ecg_record.num_channels,
+            "duration_seconds": ecg_record.duration_seconds,
+            "channel_names": ecg_record.channel_names,
+        },
+    })
+
+
+@api_view(["GET"])
+@permission_classes([IsPatientWithProfile])
+def patient_me_ai_analysis(request):
+    """
+    GET /api/v1/patients/me/ai-analysis/
+    GET /api/v1/patients/me/ai-analysis/?record_id=5&refresh=true
+    """
+    from apps.patients.utils.ecg_analyzer import analyze_ecg_signal
+    from apps.patients.utils.prompt_builder import build_cardiac_prompt
+    from apps.patients.utils.orinn_analyzer import analyze_with_orinn
+
+    patient, err = _require_patient_profile(request)
+    if err:
+        return err
+
+    record_id = request.query_params.get("record_id")
+    refresh = request.query_params.get("refresh", "false").lower() == "true"
+    ecg_record = _get_ecg_record(patient, record_id)
+    if not ecg_record:
+        return Response(
+            {"error": "ECG record not found."},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+
+    if not refresh:
+        existing = AIAnalysisResult.objects.filter(ecg_record=ecg_record).first()
+        if existing:
+            return Response({
+                "source": "cache",
+                "analysis": AIAnalysisResultSerializer(existing).data,
+            })
+
+    try:
+        record = wfdb.rdrecord(ecg_record.file_path)
+        signals = record.p_signal
+        channel_names = record.sig_name
+        sampling_rate = int(record.fs)
+    except Exception as e:
+        return Response(
+            {"error": f"Could not read ECG: {str(e)}"},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
+
+    ecg_metrics = {}
+    try:
+        lead_index = channel_names.index("ii") if "ii" in channel_names else 1
+        ecg_metrics = analyze_ecg_signal(signals[:, lead_index], sampling_rate=sampling_rate)
+        ecg_metrics.pop("r_peaks", None)
+    except Exception as e:
+        ecg_metrics = {"error": str(e)}
+
+    prompt = build_cardiac_prompt(
+        age=patient.age,
+        sex=patient.sex,
+        diagnosis=patient.diagnosis,
+        ecg_metrics=ecg_metrics,
+        extra_info=patient.extra_info,
+    )
+    orinn_result = analyze_with_orinn(prompt)
+    if "error" in orinn_result:
+        return Response(
+            {"error": orinn_result["error"]},
+            status=status.HTTP_502_BAD_GATEWAY,
+        )
+
+    ai_result, _ = AIAnalysisResult.objects.update_or_create(
+        ecg_record=ecg_record,
+        defaults={
+            "risk_level": orinn_result.get("risk_level"),
+            "risk_score": orinn_result.get("risk_score"),
+            "findings": orinn_result.get("findings", []),
+            "differential": orinn_result.get("differential", []),
+            "narrative": orinn_result.get("narrative"),
+            "recommendation": orinn_result.get("recommendation"),
+            "raw_response": orinn_result,
+        },
+    )
+    return Response({
+        "source": "orinn",
+        "analysis": AIAnalysisResultSerializer(ai_result).data,
     })

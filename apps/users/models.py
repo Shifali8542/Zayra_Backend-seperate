@@ -27,6 +27,14 @@ class User(AbstractUser):
     blood_group = models.CharField(max_length=5, blank=True, null=True)
     emergency_contact = models.CharField(max_length=20, blank=True, null=True)
 
+    patient_profile = models.OneToOneField(
+        "patients.Patient",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="user_account",
+    )
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
