@@ -10,7 +10,16 @@ class UserProfileSerializer(serializers.ModelSerializer):
         fields = [
             "id", "email", "first_name", "last_name",
             "phone", "role", "created_at",
+            "specialization", "license_number", "hospital_name",
+            "years_of_experience", "qualification",
         ]
+        extra_kwargs = {
+            "specialization": {"default": None},
+            "license_number": {"default": None},
+            "hospital_name": {"default": None},
+            "years_of_experience": {"default": None},
+            "qualification": {"default": None},
+        }
 
 
 class PatientRegistrationSerializer(serializers.ModelSerializer):

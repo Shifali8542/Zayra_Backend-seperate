@@ -103,4 +103,13 @@ def logout(request):
 @permission_classes([IsAuthenticated])
 def profile(request):
     """GET /api/v1/auth/profile/"""
-    return Response(UserProfileSerializer(request.user).data)
+    data = UserProfileSerializer(request.user).data
+
+    if request.user.role == "doctor":
+        from apps.patients.models import Patient, ECGRecord
+        patient_count = Patient.objects.count()
+        ecg_count = ECGRecord.objects.count()
+        data["patient_count"] = patient_count
+        data["ecg_record_count"] = ecg_count
+
+    return Response(data)
