@@ -996,53 +996,89 @@ def patient_waveform_analysis(request, patient_id):
     except Exception:
         basic = {}
 
-    # Wave delineation — P, Q, R, S, T counts and intervals
+   # Wave delineation — P, Q, R, S, T counts and intervals
+    # Uses method="dwt" for full delineation including onsets/offsets for intervals
     wave_counts = {}
     wave_intervals = {}
     try:
-        _, info = nk.ecg_peaks(lead_signal, sampling_rate=sampling_rate)
-        r_peaks = info.get("ECG_R_Peaks", [])
+        import numpy as np
 
-        _, waves = nk.ecg_delineate(
-            lead_signal, r_peaks, sampling_rate=sampling_rate, method="peak"
+        # Step 1: Clean signal
+        cleaned = nk.ecg_clean(lead_signal, sampling_rate=sampling_rate)
+
+        # Step 2: Detect R peaks reliably
+        _, info = nk.ecg_peaks(cleaned, sampling_rate=sampling_rate)
+        r_peaks = info.get("ECG_R_Peaks", [])
+        if len(r_peaks) == 0:
+            raise ValueError("No R peaks detected")
+
+        # Step 3: Full delineation with DWT
+        # Returns: (signal_df_with_annotations, waves_dict)
+        # waves_dict keys: ECG_P_Peaks, ECG_Q_Peaks, ECG_S_Peaks, ECG_T_Peaks etc.
+        # Each value is a list of sample indices (integers) or NaN for missed beats
+        _, waves_dict = nk.ecg_delineate(
+            cleaned, r_peaks,
+            sampling_rate=sampling_rate,
+            method="dwt",
+            show=False,
         )
 
-        def _count(key):
-            arr = waves.get(key, [])
-            return int(sum(1 for v in arr if v is not None and not (isinstance(v, float) and v != v)))
+        def _clean_col(col_name):
+            """
+            waves_dict values are lists of sample indices per beat.
+            NaN means that wave was not detected for that beat.
+            """
+            arr = waves_dict.get(col_name, [])
+            return sorted([
+                int(v) for v in arr
+                if v is not None and not np.isnan(float(v)) and v > 0
+            ])
+        def _count_col(col_name):
+            return len(_clean_col(col_name))
 
         wave_counts = {
-            "P": _count("ECG_P_Peaks"),
-            "Q": _count("ECG_Q_Peaks"),
-            "R": len(r_peaks),
-            "S": _count("ECG_S_Peaks"),
-            "T": _count("ECG_T_Peaks"),
+            "P": _count_col("ECG_P_Peaks"),
+            "Q": _count_col("ECG_Q_Peaks"),
+            "R": int(len(r_peaks)),
+            "S": _count_col("ECG_S_Peaks"),
+            "T": _count_col("ECG_T_Peaks"),
         }
 
-        # PR interval (ms): P_onset → R_onset
-        pr_values = []
-        p_onsets = waves.get("ECG_P_Onsets", [])
-        r_onsets = waves.get("ECG_R_Onsets", [])
-        for p, r in zip(p_onsets, r_onsets):
-            if p is not None and r is not None and p == p and r == r:
-                pr_values.append(round((r - p) / sampling_rate * 1000, 1))
-
-        # QRS duration (ms): R_onset → R_offset
-        qrs_values = []
-        r_offsets = waves.get("ECG_R_Offsets", [])
-        for ro, rf in zip(r_onsets, r_offsets):
-            if ro is not None and rf is not None and ro == ro and rf == rf:
-                qrs_values.append(round((rf - ro) / sampling_rate * 1000, 1))
-
-        # QT interval (ms): R_onset → T_offset
-        qt_values = []
-        t_offsets = waves.get("ECG_T_Offsets", [])
-        for ro, to in zip(r_onsets, t_offsets):
-            if ro is not None and to is not None and ro == ro and to == to:
-                qt_values.append(round((to - ro) / sampling_rate * 1000, 1))
-
         def _avg(lst):
-            return round(sum(lst) / len(lst), 1) if lst else None
+            return round(float(np.mean(lst)), 1) if len(lst) > 0 else None
+
+        # PR interval: P_Peak → R_Peak (ms)
+        p_peaks = _clean_col("ECG_P_Peaks")
+        pr_values = []
+        for r in r_peaks:
+            # Find closest P peak before this R peak
+            candidates = [p for p in p_peaks if p < r and (r - p) < sampling_rate]
+            if candidates:
+                closest_p = max(candidates)
+                pr_values.append(round((r - closest_p) / sampling_rate * 1000, 1))
+
+        # QRS duration: Q_Peak → S_Peak (ms)
+        q_peaks = _clean_col("ECG_Q_Peaks")
+        s_peaks = _clean_col("ECG_S_Peaks")
+        qrs_values = []
+        for r in r_peaks:
+            q_candidates = [q for q in q_peaks if q < r and (r - q) < sampling_rate * 0.1]
+            s_candidates = [s for s in s_peaks if s > r and (s - r) < sampling_rate * 0.1]
+            if q_candidates and s_candidates:
+                q = max(q_candidates)
+                s = min(s_candidates)
+                qrs_values.append(round((s - q) / sampling_rate * 1000, 1))
+
+        # QT interval: Q_Peak → T_Peak (ms)
+        t_peaks = _clean_col("ECG_T_Peaks")
+        qt_values = []
+        for r in r_peaks:
+            q_candidates = [q for q in q_peaks if q < r and (r - q) < sampling_rate * 0.1]
+            t_candidates = [t for t in t_peaks if t > r and (t - r) < sampling_rate * 0.5]
+            if q_candidates and t_candidates:
+                q = max(q_candidates)
+                t = min(t_candidates)
+                qt_values.append(round((t - q) / sampling_rate * 1000, 1))
 
         wave_intervals = {
             "pr_interval_ms": _avg(pr_values),
