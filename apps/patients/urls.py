@@ -8,7 +8,7 @@ urlpatterns = [
     path("me/waveform/",      views.patient_me_waveform,      name="patient-me-waveform"),
     path("me/clinical-info/", views.patient_me_clinical_info, name="patient-me-clinical-info"),
     path("me/ai-analysis/",   views.patient_me_ai_analysis,   name="patient-me-ai-analysis"),
-
+    path("me/report/",        views.patient_me_report,        name="patient-me-report"),
     # Doctor routes (AllowAny)
     path("",                                views.patient_list,          name="patient-list"),
     path("summary/",                        views.diagnosis_summary,     name="diagnosis-summary"),
@@ -18,4 +18,5 @@ urlpatterns = [
     path("<int:patient_id>/clinical-info/", views.patient_clinical_info, name="patient-clinical-info"),
     path("<int:patient_id>/report/",        views.patient_ecg_report,    name="patient-report"),
     path("<int:patient_id>/ai-analysis/",   views.patient_ai_analysis,   name="patient-ai-analysis"),
+    path("<int:patient_id>/waveform-analysis/",  views.patient_waveform_analysis,  name="patient-waveform-analysis"),
 ]

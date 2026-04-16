@@ -199,8 +199,13 @@ def diagnosis_summary(request):
     })
 
 @api_view(["GET"])
-@permission_classes([IsDoctor])
+@permission_classes([IsAuthenticated])
 def patient_ecg_report(request, patient_id):
+    if request.user.role not in ("doctor", "admin", "nurse"):
+        return Response(
+            {"error": "Only doctors can access patient reports."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
     """
     GET /api/v1/patients/<patient_id>/report/
     GET /api/v1/patients/<patient_id>/report/?record_id=5
@@ -887,4 +892,178 @@ def patient_me_ai_analysis(request):
     return Response({
         "source": "orinn",
         "analysis": AIAnalysisResultSerializer(ai_result).data,
+    })
+
+@api_view(["GET"])
+@permission_classes([IsPatientWithProfile])
+def patient_me_report(request):
+    """
+    GET /api/v1/patients/me/report/
+    GET /api/v1/patients/me/report/?record_id=5
+    Patient downloads their own ECG PDF report.
+    """
+    from apps.patients.utils.pdf_generator import generate_ecg_pdf
+    from apps.patients.utils.ecg_analyzer import analyze_ecg_signal
+    from django.http import HttpResponse
+
+    patient, err = _require_patient_profile(request)
+    if err:
+        return err
+
+    record_id = request.query_params.get("record_id")
+    ecg_record = _get_ecg_record(patient, record_id)
+    if not ecg_record:
+        return Response({"error": "ECG record not found"}, status=status.HTTP_404_NOT_FOUND)
+
+    try:
+        record = wfdb.rdrecord(ecg_record.file_path)
+        signals = record.p_signal
+        channel_names = record.sig_name
+        sampling_rate = int(record.fs)
+    except Exception as e:
+        return Response({"error": f"Could not read ECG: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    bpm, rhythm, hrv_ms = None, None, None
+    try:
+        lead_index = channel_names.index("ii") if "ii" in channel_names else 1
+        analysis = analyze_ecg_signal(signals[:, lead_index], sampling_rate=sampling_rate)
+        bpm = analysis.get("heart_rate_bpm")
+        rhythm = analysis.get("rhythm")
+        hrv_ms = analysis.get("hrv_ms")
+    except Exception:
+        pass
+
+    try:
+        pdf_bytes = generate_ecg_pdf(
+            signals=signals,
+            channel_names=channel_names,
+            sampling_rate=sampling_rate,
+            patient_code=patient.patient_code,
+            record_name=ecg_record.record_name,
+            diagnosis=patient.diagnosis,
+            age=patient.age,
+            sex=patient.sex,
+            bpm=bpm,
+            rhythm=rhythm,
+            hrv_ms=hrv_ms,
+        )
+    except Exception as e:
+        return Response({"error": f"PDF generation failed: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    filename = f"ECG_{patient.patient_code}_{ecg_record.record_name}.pdf"
+    response = HttpResponse(pdf_bytes, content_type="application/pdf")
+    response["Content-Disposition"] = f'attachment; filename="{filename}"'
+    response["Access-Control-Expose-Headers"] = "Content-Disposition"
+    return response
+
+@api_view(["GET"])
+@permission_classes([IsDoctor])
+def patient_waveform_analysis(request, patient_id):
+    """
+    GET /api/v1/patients/<patient_id>/waveform-analysis/
+    GET /api/v1/patients/<patient_id>/waveform-analysis/?record_id=5
+
+    Returns P, Q, R, S, T wave counts + intervals + rhythm.
+    Doctor only.
+    """
+    from apps.patients.utils.ecg_analyzer import analyze_ecg_signal
+    import neurokit2 as nk
+
+    try:
+        patient = Patient.objects.get(id=patient_id)
+    except Patient.DoesNotExist:
+        return Response({"error": "Patient not found"}, status=status.HTTP_404_NOT_FOUND)
+
+    record_id = request.query_params.get("record_id")
+    ecg_record = _get_ecg_record(patient, record_id)
+    if not ecg_record:
+        return Response({"error": "ECG record not found"}, status=status.HTTP_404_NOT_FOUND)
+
+    try:
+        import wfdb
+        signals, fields = wfdb.rdsamp(ecg_record.file_path)
+        channel_names = fields.get("sig_name", [])
+        sampling_rate = int(fields.get("fs", 1000))
+        lead_index = channel_names.index("ii") if "ii" in channel_names else 1
+        lead_signal = signals[:, lead_index]
+    except Exception as e:
+        return Response({"error": f"Could not read ECG: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    # Basic metrics from existing analyzer
+    try:
+        basic = analyze_ecg_signal(lead_signal, sampling_rate=sampling_rate)
+        basic.pop("r_peaks", None)
+    except Exception:
+        basic = {}
+
+    # Wave delineation — P, Q, R, S, T counts and intervals
+    wave_counts = {}
+    wave_intervals = {}
+    try:
+        _, info = nk.ecg_peaks(lead_signal, sampling_rate=sampling_rate)
+        r_peaks = info.get("ECG_R_Peaks", [])
+
+        _, waves = nk.ecg_delineate(
+            lead_signal, r_peaks, sampling_rate=sampling_rate, method="peak"
+        )
+
+        def _count(key):
+            arr = waves.get(key, [])
+            return int(sum(1 for v in arr if v is not None and not (isinstance(v, float) and v != v)))
+
+        wave_counts = {
+            "P": _count("ECG_P_Peaks"),
+            "Q": _count("ECG_Q_Peaks"),
+            "R": len(r_peaks),
+            "S": _count("ECG_S_Peaks"),
+            "T": _count("ECG_T_Peaks"),
+        }
+
+        # PR interval (ms): P_onset → R_onset
+        pr_values = []
+        p_onsets = waves.get("ECG_P_Onsets", [])
+        r_onsets = waves.get("ECG_R_Onsets", [])
+        for p, r in zip(p_onsets, r_onsets):
+            if p is not None and r is not None and p == p and r == r:
+                pr_values.append(round((r - p) / sampling_rate * 1000, 1))
+
+        # QRS duration (ms): R_onset → R_offset
+        qrs_values = []
+        r_offsets = waves.get("ECG_R_Offsets", [])
+        for ro, rf in zip(r_onsets, r_offsets):
+            if ro is not None and rf is not None and ro == ro and rf == rf:
+                qrs_values.append(round((rf - ro) / sampling_rate * 1000, 1))
+
+        # QT interval (ms): R_onset → T_offset
+        qt_values = []
+        t_offsets = waves.get("ECG_T_Offsets", [])
+        for ro, to in zip(r_onsets, t_offsets):
+            if ro is not None and to is not None and ro == ro and to == to:
+                qt_values.append(round((to - ro) / sampling_rate * 1000, 1))
+
+        def _avg(lst):
+            return round(sum(lst) / len(lst), 1) if lst else None
+
+        wave_intervals = {
+            "pr_interval_ms": _avg(pr_values),
+            "qrs_duration_ms": _avg(qrs_values),
+            "qt_interval_ms": _avg(qt_values),
+        }
+
+    except Exception as e:
+        wave_counts = {"error": f"Wave detection failed: {str(e)}"}
+        wave_intervals = {}
+
+    return Response({
+        "patient_code": patient.patient_code,
+        "record_name": ecg_record.record_name,
+        "lead_analyzed": "ii",
+        "sampling_rate": sampling_rate,
+        "wave_counts": wave_counts,
+        "wave_intervals": wave_intervals,
+        "heart_rate_bpm": basic.get("heart_rate_bpm"),
+        "rhythm": basic.get("rhythm"),
+        "hrv_ms": basic.get("hrv_ms"),
+        "num_beats": basic.get("num_beats"),
+        "quality_score": basic.get("quality_score"),
     })
