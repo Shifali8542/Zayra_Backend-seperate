@@ -21,7 +21,7 @@ import wfdb
 # ──────────────────────────────────────────────
 # CONFIGURATION - Update these paths as needed
 # ──────────────────────────────────────────────
-# Path to the PTB dataset folder (containing patient001, patient002, etc.)
+# Path to the PTB dataset folder 
 DATASET_DIR = "/Users/shifaligupta/Downloads/ptb-diagnostic-ecg-database-1.0.0 3"
 
 # Output folder for converted CSV files
