@@ -5,7 +5,7 @@ class ECGRecordSerializer(serializers.ModelSerializer):
         model = ECGRecord
         fields = [
             "id", "record_name", "sampling_rate", "num_channels",
-            "channel_names", "num_samples", "duration_seconds",
+            "channel_names", "num_samples", "duration_seconds", "split",
         ]
 
 
@@ -15,7 +15,8 @@ class PatientListSerializer(serializers.ModelSerializer):
     class Meta:
         model = Patient
         fields = [
-            "id", "patient_code", "age", "sex", "diagnosis", "record_count",
+            "id", "patient_code", "age", "sex",
+            "diagnosis", "diagnosis_class", "record_count",
         ]
 
 

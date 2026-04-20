@@ -19,4 +19,5 @@ urlpatterns = [
     path("<int:patient_id>/report/",        views.patient_ecg_report,    name="patient-report"),
     path("<int:patient_id>/ai-analysis/",   views.patient_ai_analysis,   name="patient-ai-analysis"),
     path("<int:patient_id>/waveform-analysis/",  views.patient_waveform_analysis,  name="patient-waveform-analysis"),
+    path("split-stats/", views.split_stats, name="split-stats"),
 ]

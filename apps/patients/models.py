@@ -1,10 +1,26 @@
 from django.db import models
 class Patient(models.Model):
     """Patient from PTB Diagnostic ECG Database."""
+
+    DIAGNOSIS_CLASS_CHOICES = [
+        ("normal", "Normal"),
+        ("mi", "MI - Myocardial Infarction"),
+        ("mimic", "Mimic Condition (LBBB/LVH/Pericarditis/Brugada)"),
+        ("other", "Other Arrhythmia"),
+    ]
+
     patient_code = models.CharField(max_length=20, unique=True, db_index=True)
     age = models.IntegerField(null=True, blank=True)
     sex = models.CharField(max_length=10, null=True, blank=True)
     diagnosis = models.TextField(null=True, blank=True)
+    diagnosis_class = models.CharField(
+        max_length=10,
+        choices=DIAGNOSIS_CLASS_CHOICES,
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text="Mapped class: normal / mi / mimic / other"
+    )
     extra_info = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -15,6 +31,13 @@ class Patient(models.Model):
         return f"{self.patient_code} - {self.diagnosis or 'No diagnosis'}"
 class ECGRecord(models.Model):
     """Individual ECG recording session for a patient."""
+
+    SPLIT_CHOICES = [
+        ("train", "Train"),
+        ("validation", "Validation"),
+        ("test", "Test"),
+    ]
+
     patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name="ecg_records")
     record_name = models.CharField(max_length=50)
     file_path = models.CharField(max_length=500)
@@ -23,6 +46,14 @@ class ECGRecord(models.Model):
     channel_names = models.JSONField(default=list, blank=True)
     num_samples = models.IntegerField(null=True, blank=True)
     duration_seconds = models.FloatField(null=True, blank=True)
+    split = models.CharField(
+        max_length=10,
+        choices=SPLIT_CHOICES,
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text="Dataset split: train (70%), validation (15%), test (15%)"
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

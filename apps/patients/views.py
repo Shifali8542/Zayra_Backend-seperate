@@ -1103,3 +1103,41 @@ def patient_waveform_analysis(request, patient_id):
         "num_beats": basic.get("num_beats"),
         "quality_score": basic.get("quality_score"),
     })
+
+# ─── Step 3 Verification Endpoint ────────────────────────────
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import IsAdminUser
+from rest_framework.response import Response
+from .models import ECGRecord, Patient
+
+@api_view(["GET"])
+@permission_classes([IsDoctor])
+def split_stats(request):
+    """
+    Returns split distribution stats for Step 3 verification.
+    GET /api/v1/patients/split-stats/
+    """
+    total = ECGRecord.objects.count()
+    if total == 0:
+        return Response({"error": "No ECGRecords found"})
+
+    train = ECGRecord.objects.filter(split="train").count()
+    val = ECGRecord.objects.filter(split="validation").count()
+    test = ECGRecord.objects.filter(split="test").count()
+    unassigned = ECGRecord.objects.filter(split__isnull=True).count()
+
+    class_stats = {}
+    for cls in ["normal", "mi", "mimic", "other"]:
+        count = Patient.objects.filter(diagnosis_class=cls).count()
+        class_stats[cls] = count
+
+    return Response({
+        "ecg_records": {
+            "total": total,
+            "train": {"count": train, "percent": round(train / total * 100, 1)},
+            "validation": {"count": val, "percent": round(val / total * 100, 1)},
+            "test": {"count": test, "percent": round(test / total * 100, 1)},
+            "unassigned": unassigned,
+        },
+        "patient_diagnosis_classes": class_stats,
+    })
