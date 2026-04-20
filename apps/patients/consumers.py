@@ -11,7 +11,7 @@ from channels.db import database_sync_to_async
 from .models import Patient, ECGRecord
 from .utils.ecg_analyzer import compute_live_bpm, convert_raw_to_mv
 
-
+     
 class ECGStreamConsumer(AsyncWebsocketConsumer):
     """
     Streams ECG waveform data in real-time over WebSocket.
@@ -116,8 +116,21 @@ class ECGStreamConsumer(AsyncWebsocketConsumer):
             None, wfdb.rdrecord, record_info["file_path"]
         )
         # Store raw signals (integers) and the full record object
-        self.record = record
-        self.signals = record.p_signal   # already in physical units (mV) via wfdb
+        self.record  = record
+        raw_signals  = record.p_signal   # physical units (mV) via wfdb
+
+        # Apply bandpass + baseline removal for clean display
+        # Using same functions from Step 4 pipeline — no duplicate code
+        try:
+            from .utils.signal_filter import bandpass_filter, remove_baseline_wander
+            import numpy as np
+            fs = int(record.fs)
+            cleaned = bandpass_filter(raw_signals, fs=fs)
+            cleaned = remove_baseline_wander(cleaned)
+            self.signals = cleaned
+        except Exception:
+            # If filter fails for any reason, fall back to raw signal
+            self.signals = raw_signals
         self.fields = {
             "fs": record.fs,
             "n_sig": record.n_sig,
@@ -189,8 +202,12 @@ class ECGStreamConsumer(AsyncWebsocketConsumer):
 
         # Send 50 samples per chunk (50ms of data at 1000Hz)
         chunk_size = 50
-        # Delay between chunks
-        chunk_interval = (chunk_size / sampling_rate) / speed
+        # Wall-clock based timing — much more precise than sleep alone
+        # chunk_interval = how many seconds of real ECG each chunk represents
+        chunk_interval = chunk_size / sampling_rate / speed
+        import time
+        stream_start_wall   = time.monotonic()
+        stream_start_sample = 0
 
         # BPM calculation: use 3-second sliding window
         bpm_window_size = sampling_rate * 3  # 3 seconds of samples
@@ -251,8 +268,14 @@ class ECGStreamConsumer(AsyncWebsocketConsumer):
 
                 position = end_pos
 
-                # Wait before sending next chunk
-                await asyncio.sleep(chunk_interval)
+                 # Wall-clock timing — prevents drift accumulation
+                # Calculate exactly when this chunk should have been sent
+                samples_sent      = position - stream_start_sample
+                expected_elapsed  = (samples_sent / sampling_rate) / speed
+                actual_elapsed    = time.monotonic() - stream_start_wall
+                sleep_time        = expected_elapsed - actual_elapsed
+                if sleep_time > 0:
+                    await asyncio.sleep(sleep_time)
 
             # Stream complete
             if self.is_streaming:

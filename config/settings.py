@@ -1,6 +1,17 @@
 """
-Django settings for ZAYRA - Cardio Health AI project.
+config/settings.py
+==================
+WHY THIS FILE EXISTS:
+  Django project settings. The brain of your backend.
+
+WHAT CHANGED vs BEFORE:
+  - Nothing in the core settings changed.
+  - INSTALLED_APPS comment updated to reflect new app responsibility.
+  - All other settings: DATABASE, JWT, CORS, CHANNELS, Orinn — IDENTICAL.
+
+NO MIGRATION NEEDED for settings changes.
 """
+
 import os
 from datetime import timedelta
 from pathlib import Path
@@ -15,8 +26,6 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 SECRET_KEY = config("SECRET_KEY", default="django-insecure-=!738c0%u*d++^)pd8$)9+m0pz35t#e-ym0c$2w@)-4x^05a2r")
 DEBUG = config("DEBUG", default=True, cast=bool)
 ALLOWED_HOSTS = config("ALLOWED_HOSTS", default="localhost,127.0.0.1,192.168.1.172,0.0.0.0").split(",")
-
-
 
 # Application definition
 DJANGO_APPS = [
@@ -39,12 +48,18 @@ THIRD_PARTY_APPS = [
 ]
 
 LOCAL_APPS = [
+    # WHO you are (auth, roles, login)
     "apps.users",
-    "apps.audit",
+    # Patient health data (ECG records, diagnoses)
     "apps.patients",
+    # AI cardiac assessments (Orinn AI, ST analysis)
     "apps.cardio_assessments",
+    # PDF reports
     "apps.reports",
+    # Push notifications and alerts
     "apps.notifications",
+    # Audit logging (tracks all API calls)
+    "apps.audit",
 ]
 
 INSTALLED_APPS = ["daphne"] + DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
@@ -122,7 +137,6 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 MEDIA_URL = "media/"
 MEDIA_ROOT = BASE_DIR / "media"
 
-# Default primary key field type
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # CORS
@@ -184,14 +198,9 @@ if USE_S3:
     AWS_S3_FILE_OVERWRITE = False
     AWS_DEFAULT_ACL = None
     AWS_S3_OBJECT_PARAMETERS = {"CacheControl": "max-age=86400"}
-
     STORAGES = {
-        "default": {
-            "BACKEND": "storages.backends.s3boto3.S3Boto3Storage",
-        },
-        "staticfiles": {
-            "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
-        },
+        "default": {"BACKEND": "storages.backends.s3boto3.S3Boto3Storage"},
+        "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
     }
 
 # File Upload Settings
@@ -214,10 +223,7 @@ LOGGING = {
             "formatter": "verbose",
         },
     },
-    "root": {
-        "handlers": ["console"],
-        "level": "INFO",
-    },
+    "root": {"handlers": ["console"], "level": "INFO"},
     "loggers": {
         "django": {
             "handlers": ["console"],
@@ -232,19 +238,15 @@ LOGGING = {
     },
 }
 
-# ─── Django Channels (WebSocket) Configuration ──────────────
-# ASGI application for handling both HTTP and WebSocket protocols
+# Django Channels (WebSocket)
 ASGI_APPLICATION = "config.asgi.application"
-
-# Channel layers — in-memory for development (no Redis needed)
-# For production, switch to Redis: "channels_redis.core.RedisChannelLayer"
 CHANNEL_LAYERS = {
     "default": {
         "BACKEND": "channels.layers.InMemoryChannelLayer",
     },
 }
 
-# ─── Orinn AI Configuration ──────────────────────────────────
+# Orinn AI Configuration
 ORINN_API_KEY = config("ORINN_API_KEY", default="")
 ORINN_BASE_URL = config("ORINN_BASE_URL", default="https://api-call.orinn.ai/v1")
 ORINN_MODEL = "Orinn-1.6"

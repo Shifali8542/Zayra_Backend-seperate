@@ -1,5 +1,16 @@
 from rest_framework import serializers
-from .models import STElevationResult
+from .models import AIAnalysisResult, STElevationResult
+
+
+class AIAnalysisResultSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AIAnalysisResult
+        fields = [
+            "id", "risk_level", "risk_score",
+            "findings", "differential",
+            "narrative", "recommendation",
+            "created_at",
+        ]
 
 
 class LeadResultSerializer(serializers.Serializer):
@@ -7,6 +18,7 @@ class LeadResultSerializer(serializers.Serializer):
     elevation_mm  = serializers.FloatField(allow_null=True)
     status        = serializers.CharField()
     note          = serializers.CharField()
+    beats_measured = serializers.IntegerField()
 
 
 class STElevationResultSerializer(serializers.ModelSerializer):
@@ -27,17 +39,4 @@ class STElevationResultSerializer(serializers.ModelSerializer):
             "data_source",
             "analyzed_at",
             "updated_at",
-        ]
-
-
-class STElevationSummarySerializer(serializers.ModelSerializer):
-    class Meta:
-        model = STElevationResult
-        fields = [
-            "id",
-            "overall_status",
-            "stemi_suspected",
-            "affected_region",
-            "confidence_score",
-            "analyzed_at",
         ]

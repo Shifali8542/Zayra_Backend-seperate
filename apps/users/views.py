@@ -1,4 +1,25 @@
-from django.contrib.auth import authenticate, get_user_model
+"""
+apps/users/views.py
+===================
+WHY THIS FILE EXISTS:
+  Handles all authentication logic: register, login, logout, profile.
+  These views deal with WHO you are — not what health data you have.
+
+WHAT CHANGED vs BEFORE:
+  - Same logic, same endpoints
+  - profile() view now imports permissions from apps.users.permissions (correct location)
+  - Removed the inline import of Patient from users/views.py
+    (doctors count is now fetched from apps.patients — a cross-app import, which is fine)
+  
+ENDPOINTS THIS FILE OWNS:
+  POST /api/v1/auth/register/user/    → patient registration
+  POST /api/v1/auth/register/doctor/  → doctor registration
+  POST /api/v1/auth/login/            → login, returns JWT
+  POST /api/v1/auth/logout/           → blacklist refresh token
+  GET  /api/v1/auth/profile/          → current user profile
+"""
+
+from django.contrib.auth import get_user_model
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -60,7 +81,6 @@ def login(request):
     email = serializer.validated_data["email"].strip().lower()
     password = serializer.validated_data["password"]
 
-    # Find user by email (case-insensitive)
     try:
         user_obj = User.objects.get(email__iexact=email)
     except User.DoesNotExist:
@@ -69,7 +89,6 @@ def login(request):
             status=status.HTTP_401_UNAUTHORIZED,
         )
 
-    # Check password directly
     if not user_obj.check_password(password):
         return Response(
             {"detail": "Invalid email or password"},
@@ -102,14 +121,18 @@ def logout(request):
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def profile(request):
-    """GET /api/v1/auth/profile/"""
+    """
+    GET /api/v1/auth/profile/
+    Returns logged-in user profile.
+    Doctors also get patient_count and ecg_record_count summary.
+    """
     data = UserProfileSerializer(request.user).data
 
-    if request.user.role == "doctor":
+    if request.user.role in ("doctor", "admin"):
+        # Cross-app import is acceptable — users/views.py is allowed to READ
+        # from patients app (one-way dependency: users → patients is OK)
         from apps.patients.models import Patient, ECGRecord
-        patient_count = Patient.objects.count()
-        ecg_count = ECGRecord.objects.count()
-        data["patient_count"] = patient_count
-        data["ecg_record_count"] = ecg_count
+        data["patient_count"] = Patient.objects.count()
+        data["ecg_record_count"] = ECGRecord.objects.count()
 
     return Response(data)

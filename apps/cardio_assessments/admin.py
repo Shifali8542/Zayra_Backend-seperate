@@ -1,13 +1,11 @@
+# apps/cardio_assessments/admin.py
+# AIAnalysisResult moved here from apps/patients/admin.py
+
 from django.contrib import admin
-from .models import STElevationResult
+from .models import AIAnalysisResult
 
-
-@admin.register(STElevationResult)
-class STElevationResultAdmin(admin.ModelAdmin):
-    list_display = [
-        "ecg_record", "overall_status", "stemi_suspected",
-        "affected_region", "confidence_score", "analyzed_at",
-    ]
-    list_filter   = ["overall_status", "stemi_suspected", "affected_region", "data_source"]
-    search_fields = ["ecg_record__patient__patient_code", "ecg_record__record_name"]
-    readonly_fields = ["analyzed_at", "updated_at"]
+@admin.register(AIAnalysisResult)
+class AIAnalysisResultAdmin(admin.ModelAdmin):
+    list_display = ["ecg_record", "risk_level", "risk_score", "created_at"]
+    list_filter = ["risk_level"]
+    search_fields = ["ecg_record__patient__patient_code"]

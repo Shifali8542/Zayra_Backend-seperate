@@ -1,3 +1,15 @@
+"""
+apps/users/serializers.py
+=========================
+WHY THIS FILE EXISTS:
+  Handles serialization for user registration, login, and profile.
+  This file stays in users/ because it deals with User model (auth, identity).
+
+  NO LOGIC CHANGE — exact same serializers as before.
+  Only thing changed: UserProfileSerializer now also includes is_doctor/is_patient
+  helper flags for the frontend to use for routing decisions.
+"""
+
 from rest_framework import serializers
 from django.contrib.auth import get_user_model
 
@@ -5,13 +17,23 @@ User = get_user_model()
 
 
 class UserProfileSerializer(serializers.ModelSerializer):
+    """
+    Used in: login response, profile endpoint, registration response.
+    Returns safe public fields only — never password.
+    """
+    is_doctor = serializers.BooleanField(read_only=True)
+    is_patient = serializers.BooleanField(read_only=True)
+
     class Meta:
         model = User
         fields = [
             "id", "email", "first_name", "last_name",
             "phone", "role", "created_at",
+            # Doctor fields (null for patients)
             "specialization", "license_number", "hospital_name",
             "years_of_experience", "qualification",
+            # Role helpers for frontend routing
+            "is_doctor", "is_patient",
         ]
         extra_kwargs = {
             "specialization": {"default": None},
@@ -23,6 +45,10 @@ class UserProfileSerializer(serializers.ModelSerializer):
 
 
 class PatientRegistrationSerializer(serializers.ModelSerializer):
+    """
+    Used on: POST /api/v1/auth/register/user/
+    Creates a new user with role = "patient".
+    """
     confirm_password = serializers.CharField(write_only=True)
     date_of_birth = serializers.DateField(
         input_formats=["%d/%m/%Y", "%Y-%m-%d"],
@@ -66,6 +92,10 @@ class PatientRegistrationSerializer(serializers.ModelSerializer):
 
 
 class DoctorRegistrationSerializer(serializers.ModelSerializer):
+    """
+    Used on: POST /api/v1/auth/register/doctor/
+    Creates a new user with role = "doctor".
+    """
     confirm_password = serializers.CharField(write_only=True)
 
     class Meta:
@@ -106,5 +136,6 @@ class DoctorRegistrationSerializer(serializers.ModelSerializer):
 
 
 class LoginSerializer(serializers.Serializer):
+    """Used on: POST /api/v1/auth/login/"""
     email = serializers.EmailField()
     password = serializers.CharField(write_only=True)
