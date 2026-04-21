@@ -175,6 +175,12 @@ class ProcessedECGRecord(models.Model):
     # Original sampling rate before resampling
     original_fs = models.IntegerField(null=True, blank=True)
 
+    # ── Step 5 SQI fields — populated by run_sqi_gate command ────────────────
+    sqi_applied         = models.BooleanField(default=False, db_index=True)
+    sqi_beats_file_path = models.CharField(max_length=500, blank=True, null=True)
+    sqi_num_clean       = models.IntegerField(null=True, blank=True)
+    sqi_num_corrupted   = models.IntegerField(null=True, blank=True)
+
     error_message = models.TextField(blank=True, null=True)
     processed_at  = models.DateTimeField(auto_now=True)
     created_at    = models.DateTimeField(auto_now_add=True)
