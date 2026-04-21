@@ -14,9 +14,103 @@ Pipeline order (matches strategy doc exactly):
 This file contains NO Django model imports.
 It is pure signal processing — testable without running the server.
 """
+import os
 import numpy as np
 import wfdb
+import scipy.io
 from typing import Dict, Any
+
+
+def _load_record(file_path: str):
+    """
+    Load ECG signal via wfdb. Falls back to scipy.io for CPSC/Georgia .mat files.
+    Returns (signal_array, header) where signal is shape (num_samples, num_leads).
+    """
+    # ── Attempt 1: standard wfdb read (works for PTB + PTB-XL) ──
+    try:
+        record = wfdb.rdrecord(file_path)
+        return record.p_signal, record
+    except Exception:
+        pass
+
+    # ── Attempt 2: scipy .mat read (works for CPSC + Georgia) ───
+    mat_path = file_path + ".mat"
+    if not os.path.exists(mat_path):
+        raise FileNotFoundError(f"No .mat file found at {mat_path}")
+
+    mat = scipy.io.loadmat(mat_path)
+
+    # Both CPSC and Georgia store signal under key 'val'
+    # shape in file: (num_leads, num_samples) → transpose to (num_samples, num_leads)
+    raw = mat["val"]
+    signal = raw.T.astype(float)
+
+    # ── Read .hea header manually for fs + channel names ────────
+    fs = 500            # safe default
+    channel_names = [f"lead_{i}" for i in range(signal.shape[1])]
+    adc_gain = None
+    baseline = None
+
+    hea_path = file_path + ".hea"
+    if os.path.exists(hea_path):
+        with open(hea_path) as f:
+            lines = f.readlines()
+
+        # Line 0: "record_name num_leads fs num_samples"
+        header_parts = lines[0].strip().split()
+        try:
+            fs = int(header_parts[2])
+        except (IndexError, ValueError):
+            pass
+
+        # Lines 1..num_leads: signal info — extract gain, baseline, name
+        gains, baselines, names = [], [], []
+        for line in lines[1:signal.shape[1] + 1]:
+            parts = line.strip().split()
+            if len(parts) < 3:
+                break
+            try:
+                # format: filename format gain(units)/baseline(skew) ...
+                gain_part = parts[2]
+                if "/" in gain_part:
+                    g, b = gain_part.split("/")
+                    gains.append(float(g.replace("mV", "").replace("uV", "")))
+                    baselines.append(float(b))
+                else:
+                    gains.append(float(gain_part.replace("mV", "").replace("uV", "")))
+                    baselines.append(0.0)
+            except ValueError:
+                gains.append(1000.0)
+                baselines.append(0.0)
+            # last token on signal line is usually the lead name
+            names.append(parts[-1] if len(parts) >= 9 else f"lead_{len(names)}")
+
+        if names:
+            channel_names = names
+        if gains:
+            adc_gain = gains
+            baseline = baselines
+
+    # ── Convert raw ADC → physical units (mV) ───────────────────
+    # Without this, amplitude is wrong and normalization breaks
+    if adc_gain and baseline:
+        for i in range(signal.shape[1]):
+            g = adc_gain[i] if i < len(adc_gain) else 1000.0
+            b = baseline[i] if i < len(baseline) else 0.0
+            if g != 0:
+                signal[:, i] = (signal[:, i] - b) / g
+
+    # ── Build a minimal header-like object ───────────────────────
+    class _MinimalHeader:
+        pass
+
+    header = _MinimalHeader()
+    header.fs = fs
+    header.sig_name = channel_names
+    header.n_sig = signal.shape[1]
+    header.sig_len = signal.shape[0]
+
+    return signal, header
 
 from .signal_resampler  import resample_signal, TARGET_FS
 from .signal_filter     import bandpass_filter, remove_baseline_wander
@@ -66,10 +160,9 @@ def run_preprocessing_pipeline(
         "error": None,
     }
 
-    # ── A: Load raw signal ────────────────────────────────────
+   # A: Load raw signal 
     try:
-        record        = wfdb.rdrecord(file_path)
-        signal        = record.p_signal          # shape (num_samples, num_leads)
+        signal, record = _load_record(file_path)
         original_fs   = int(record.fs)
         channel_names = list(record.sig_name)
     except Exception as e:

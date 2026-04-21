@@ -1,6 +1,6 @@
 """
 apps/patients/models.py
-=======================
+
 WHY THIS FILE EXISTS:
   This file owns PATIENT HEALTH DATA — ECG records, diagnoses, splits.
   Think of it as the "medical records room" — only patient clinical data lives here.
@@ -53,8 +53,23 @@ class Patient(models.Model):
 
     # Any extra metadata from the dataset (JSON blob)
     extra_info = models.JSONField(default=dict, blank=True)
-    created_at = models.DateTimeField(auto_now_add=True)
+    DATASET_SOURCE_CHOICES = [
+        ("ptb_diagnostic",  "PTB Diagnostic"),
+        ("ptb_xl",          "PTB-XL"),
+        ("cpsc_2018",       "CPSC 2018"),
+        ("georgia_12lead",  "Georgia 12-Lead"),
+    ]
 
+    dataset_source = models.CharField(
+        max_length=20,
+        choices=DATASET_SOURCE_CHOICES,
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text="Which dataset this patient came from",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    
     class Meta:
         ordering = ["patient_code"]
 
