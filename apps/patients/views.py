@@ -24,7 +24,8 @@ ENDPOINTS THIS FILE OWNS:
     GET /api/v1/patients/<id>/waveform/          → patient_waveform
     GET /api/v1/patients/<id>/clinical-info/     → patient_clinical_info
     GET /api/v1/patients/<id>/report/            → patient_ecg_report (PDF)
-    GET /api/v1/patients/<id>/waveform-analysis/ → patient_waveform_analysis
+    GET /api/v1/patients/<id>/waveform-analysis/    → patient_waveform_analysis
+    GET /api/v1/patients/<id>/waveform-annotations/ → patient_waveform_annotations
 
   Patient /me/ endpoints:
     GET /api/v1/patients/me/                     → patient_me
@@ -456,6 +457,64 @@ def preprocess_status(request, patient_id):
         "total_records":  patient.ecg_records.count(),
         "preprocessed":   processed.count(),
         "results":        serializer.data,
+    })
+
+
+@api_view(["GET"])
+@permission_classes([IsDoctor])
+def patient_waveform_annotations(request, patient_id):
+    """
+    GET /api/v1/patients/<patient_id>/waveform-annotations/
+    GET /api/v1/patients/<patient_id>/waveform-annotations/?record_id=5&downsample=4
+
+    Returns exact sample positions (index, time_ms, amplitude_mv) for every
+    P, Q, R, S, T peak detected in the ECG signal — for all 4 datasets.
+
+    The downsample param MUST match the value used when fetching /waveform/
+    so frontend array indices align correctly with the rendered chart.
+    """
+    from apps.patients.utils.ecg_annotator import get_ecg_annotations
+
+    try:
+        patient = Patient.objects.get(id=patient_id)
+    except Patient.DoesNotExist:
+        return Response({"error": "Patient not found"}, status=status.HTTP_404_NOT_FOUND)
+
+    record_id = request.query_params.get("record_id")
+    ecg_record = _get_ecg_record(patient, record_id)
+    if not ecg_record:
+        return Response({"error": "ECG record not found"}, status=status.HTTP_404_NOT_FOUND)
+
+    downsample = int(request.query_params.get("downsample", 4))
+
+    try:
+        signals, fields = wfdb.rdsamp(ecg_record.file_path)
+        channel_names = fields.get("sig_name", [])
+        sampling_rate = int(fields.get("fs", 1000))
+    except Exception as e:
+        return Response(
+            {"error": f"Could not read ECG file: {str(e)}"},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
+
+    annotation_data = get_ecg_annotations(
+        signals=signals,
+        channel_names=channel_names,
+        sampling_rate=sampling_rate,
+        downsample_factor=downsample,
+    )
+
+    return Response({
+        "patient_code": patient.patient_code,
+        "record_name": ecg_record.record_name,
+        "sampling_rate": sampling_rate,
+        "downsample_factor": downsample,
+        "effective_sampling_rate": sampling_rate / downsample,
+        "vitals_lead": annotation_data["vitals_lead"],
+        "annotations_per_lead": annotation_data["annotations_per_lead"],
+        "wave_counts_per_lead": annotation_data["wave_counts_per_lead"],
+        "vitals": annotation_data["vitals"],
+        "errors": annotation_data["errors"],
     })
 
 

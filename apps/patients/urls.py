@@ -19,7 +19,8 @@ ENDPOINTS:
     GET /api/v1/patients/<id>/waveform/          → patient_waveform
     GET /api/v1/patients/<id>/clinical-info/     → patient_clinical_info
     GET /api/v1/patients/<id>/report/            → patient_ecg_report (PDF)
-    GET /api/v1/patients/<id>/waveform-analysis/ → patient_waveform_analysis
+    GET /api/v1/patients/<id>/waveform-analysis/    → patient_waveform_analysis
+    GET /api/v1/patients/<id>/waveform-annotations/ → patient_waveform_annotations
 
 NOTE: /ai-analysis/ is now at /api/v1/assessments/ (see config/urls.py)
 """
@@ -43,7 +44,8 @@ urlpatterns = [
     path("<int:patient_id>/waveform/",          views.patient_waveform,          name="patient-waveform"),
     path("<int:patient_id>/clinical-info/",     views.patient_clinical_info,     name="patient-clinical-info"),
     path("<int:patient_id>/report/",            views.patient_ecg_report,        name="patient-report"),
-    path("<int:patient_id>/waveform-analysis/", views.patient_waveform_analysis, name="patient-waveform-analysis"),
+    path("<int:patient_id>/waveform-analysis/",     views.patient_waveform_analysis,     name="patient-waveform-analysis"),
+    path("<int:patient_id>/waveform-annotations/",  views.patient_waveform_annotations,  name="patient-waveform-annotations"),
     path("<int:patient_id>/preprocess/",        views.preprocess_patient,         name="patient-preprocess"),
     path("<int:patient_id>/preprocess-status/", views.preprocess_status,          name="patient-preprocess-status"),
 ]
