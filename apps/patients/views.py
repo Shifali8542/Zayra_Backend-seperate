@@ -37,6 +37,7 @@ ENDPOINTS THIS FILE OWNS:
 """
 
 import wfdb
+from apps.patients.utils.signal_reader import read_ecg_record
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
@@ -87,7 +88,14 @@ def patient_list(request):
     GET /api/v1/patients/?search=patient001
     GET /api/v1/patients/?diagnosis=Myocardial infarction
     GET /api/v1/patients/?sex=male
+    GET /api/v1/patients/?page=2&page_size=20
+
+    Pagination is applied manually so the view stays a plain @api_view.
+    Default page_size = 20. Frontend can pass page_size=5 for dashboard preview.
+    Without pagination this view serialized all 36k records on every request.
     """
+    from rest_framework.pagination import PageNumberPagination
+
     queryset = Patient.objects.prefetch_related("ecg_records").all()
 
     search = request.query_params.get("search")
@@ -106,11 +114,16 @@ def patient_list(request):
     if sex:
         queryset = queryset.filter(sex__iexact=sex)
 
-    serializer = PatientListSerializer(queryset, many=True)
-    return Response({
-        "count": queryset.count(),
-        "results": serializer.data,
-    })
+    # ── Pagination
+    # Reads ?page and ?page_size from query params.
+    # page_size is capped at 100 to prevent abuse.
+    paginator = PageNumberPagination()
+    requested_size = request.query_params.get("page_size")
+    paginator.page_size = min(int(requested_size), 100) if requested_size and requested_size.isdigit() else 20
+
+    page = paginator.paginate_queryset(queryset, request)
+    serializer = PatientListSerializer(page, many=True)
+    return paginator.get_paginated_response(serializer.data)
 
 
 @api_view(["GET"])
@@ -162,10 +175,8 @@ def patient_waveform(request, patient_id):
         return Response({"error": "ECG record not found"}, status=status.HTTP_404_NOT_FOUND)
 
     try:
-        record = wfdb.rdrecord(ecg_record.file_path)
-        signals = record.p_signal
-        channel_names = record.sig_name
-        fields = {"fs": record.fs, "sig_name": record.sig_name, "units": record.units}
+        signals, fields = read_ecg_record(ecg_record.file_path)
+        channel_names = fields.get("sig_name", [])
     except Exception as e:
         return Response(
             {"error": f"Could not read waveform: {str(e)}"},
@@ -235,7 +246,7 @@ def patient_clinical_info(request, patient_id):
 
     ecg_analysis = {}
     try:
-        signals, fields = wfdb.rdsamp(ecg_record.file_path)
+        signals, fields = read_ecg_record(ecg_record.file_path)
         channel_names = fields.get("sig_name", [])
         lead_index = channel_names.index("ii") if "ii" in channel_names else 1
         sampling_rate = int(fields.get("fs", 1000))
@@ -288,10 +299,9 @@ def patient_ecg_report(request, patient_id):
         return Response({"error": "ECG record not found"}, status=status.HTTP_404_NOT_FOUND)
 
     try:
-        record = wfdb.rdrecord(ecg_record.file_path)
-        signals = record.p_signal
-        channel_names = record.sig_name
-        sampling_rate = int(record.fs)
+        signals, fields = read_ecg_record(ecg_record.file_path)
+        channel_names = fields.get("sig_name", [])
+        sampling_rate = int(fields.get("fs", 1000))
     except Exception as e:
         return Response({"error": f"Could not read ECG: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
@@ -488,7 +498,7 @@ def patient_waveform_annotations(request, patient_id):
     downsample = int(request.query_params.get("downsample", 4))
 
     try:
-        signals, fields = wfdb.rdsamp(ecg_record.file_path)
+        signals, fields = read_ecg_record(ecg_record.file_path)
         channel_names = fields.get("sig_name", [])
         sampling_rate = int(fields.get("fs", 1000))
     except Exception as e:
@@ -540,7 +550,7 @@ def patient_waveform_analysis(request, patient_id):
         return Response({"error": "ECG record not found"}, status=status.HTTP_404_NOT_FOUND)
 
     try:
-        signals, fields = wfdb.rdsamp(ecg_record.file_path)
+        signals, fields = read_ecg_record(ecg_record.file_path)
         channel_names = fields.get("sig_name", [])
         sampling_rate = int(fields.get("fs", 1000))
         lead_index = channel_names.index("ii") if "ii" in channel_names else 1
@@ -724,10 +734,9 @@ def patient_me_waveform(request):
         return Response({"error": "ECG record not found."}, status=status.HTTP_404_NOT_FOUND)
 
     try:
-        record = wfdb.rdrecord(ecg_record.file_path)
-        signals = record.p_signal
-        channel_names = record.sig_name
-        fs = record.fs
+        signals, fields = read_ecg_record(ecg_record.file_path)
+        channel_names = fields.get("sig_name", [])
+        fs = fields.get("fs", 500)
     except Exception as e:
         return Response({"error": f"Could not read waveform: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
@@ -788,7 +797,7 @@ def patient_me_clinical_info(request):
 
     ecg_analysis = {}
     try:
-        signals, fields = wfdb.rdsamp(ecg_record.file_path)
+        signals, fields = read_ecg_record(ecg_record.file_path)
         channel_names = fields.get("sig_name", [])
         lead_index = channel_names.index("ii") if "ii" in channel_names else 1
         sampling_rate = int(fields.get("fs", 1000))
@@ -830,10 +839,9 @@ def patient_me_report(request):
         return Response({"error": "ECG record not found"}, status=status.HTTP_404_NOT_FOUND)
 
     try:
-        record = wfdb.rdrecord(ecg_record.file_path)
-        signals = record.p_signal
-        channel_names = record.sig_name
-        sampling_rate = int(record.fs)
+        signals, fields = read_ecg_record(ecg_record.file_path)
+        channel_names = fields.get("sig_name", [])
+        sampling_rate = int(fields.get("fs", 1000))
     except Exception as e:
         return Response({"error": f"Could not read ECG: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
