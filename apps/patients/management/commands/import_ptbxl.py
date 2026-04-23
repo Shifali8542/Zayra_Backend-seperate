@@ -18,6 +18,7 @@ import wfdb
 import pandas as pd
 from django.core.management.base import BaseCommand
 from apps.patients.models import Patient, ECGRecord
+from apps.patients.utils.dataset_label_mapper import map_ptbxl_label
 
 
 def _parse_scp_codes(scp_codes_str: str) -> str:
@@ -189,6 +190,10 @@ class Command(BaseCommand):
                     "age": age,
                     "sex": sex,
                     "diagnosis": diagnosis,
+                    "diagnosis_class": map_ptbxl_label(
+                        str(first_row.get("scp_codes", "{}"))
+                    ),
+                    "dataset_source":  "ptb_xl",
                     "extra_info": extra_info,
                 },
             )

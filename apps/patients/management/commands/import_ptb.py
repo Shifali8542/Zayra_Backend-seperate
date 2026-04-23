@@ -6,6 +6,7 @@ import os
 import wfdb
 from django.core.management.base import BaseCommand
 from apps.patients.models import Patient, ECGRecord
+from apps.patients.utils.dataset_label_mapper import map_ptb_label
 class Command(BaseCommand):
     help = "Import PTB Diagnostic ECG Database metadata into Django database"
 
@@ -45,6 +46,8 @@ class Command(BaseCommand):
                     "age": age,
                     "sex": sex,
                     "diagnosis": diagnosis,
+                    "diagnosis_class": map_ptb_label(diagnosis),
+                    "dataset_source":  "ptb_diagnostic",
                     "extra_info": extra,
                 },
             )
