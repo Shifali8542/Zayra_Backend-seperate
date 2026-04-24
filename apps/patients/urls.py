@@ -14,6 +14,7 @@ ENDPOINTS:
     GET /api/v1/patients/                        → patient_list
     GET /api/v1/patients/summary/                → diagnosis_summary
     GET /api/v1/patients/split-stats/            → split_stats
+    GET /api/v1/patients/dataset-overview/       → dataset_overview (per-dataset stats)
     GET /api/v1/patients/<id>/                   → patient_detail
     GET /api/v1/patients/<id>/records/           → patient_records
     GET /api/v1/patients/<id>/waveform/          → patient_waveform
@@ -39,6 +40,7 @@ urlpatterns = [
     path("",                                    views.patient_list,              name="patient-list"),
     path("summary/",                            views.diagnosis_summary,         name="diagnosis-summary"),
     path("split-stats/",                        views.split_stats,               name="split-stats"),
+    path("dataset-overview/",                   views.dataset_overview,          name="dataset-overview"),
     path("<int:patient_id>/",                   views.patient_detail,            name="patient-detail"),
     path("<int:patient_id>/records/",           views.patient_records,           name="patient-records"),
     path("<int:patient_id>/waveform/",          views.patient_waveform,          name="patient-waveform"),

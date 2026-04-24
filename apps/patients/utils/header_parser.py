@@ -93,8 +93,10 @@ def parse_header_file(hea_path: str) -> Dict[str, Any]:
                     elif key == "sex":
                         result["sex"] = cleaned_value.lower()
                     elif key == "reason_for_admission":
-                        result["diagnosis"] = cleaned_value
-                        result["extra_info"][key] = cleaned_value
+                        if cleaned_value.lower() not in ("n/a", "na", "-", "none", ""):
+                            result["diagnosis"] = cleaned_value
+                            result["extra_info"][key] = cleaned_value
+                        # if n/a — leave diagnosis as None, don't store in extra_info
                     else:
                         if cleaned_value and cleaned_value.lower() not in ("n/a", "na", "-"):
                             result["extra_info"][key] = cleaned_value

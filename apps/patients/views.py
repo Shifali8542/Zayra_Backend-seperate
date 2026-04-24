@@ -50,6 +50,7 @@ from .serializers import (
     PatientMeSerializer,
     ECGRecordSerializer,
 )
+from .utils.code_descriptions import describe_snomed, describe_scp
 
 # ─── Permissions imported from users/ (correct location) ──────────────────────
 from apps.users.permissions import IsDoctor, IsPatientWithProfile
@@ -76,6 +77,37 @@ def _require_patient_profile(request):
             status=status.HTTP_403_FORBIDDEN,
         )
     return profile, None
+
+
+def _build_diagnoses_list(patient):
+    """
+    Build human-readable diagnoses list for clinical-info responses.
+
+    Single source of truth used by BOTH patient_clinical_info (doctor view)
+    and patient_me_clinical_info (patient self-view) — so the logic stays
+    identical and never drifts apart.
+
+    Priority:
+      - CPSC / Georgia  → SNOMED codes from extra_info["snomed_codes"]
+      - PTB-XL          → SCP codes from extra_info["scp_codes"] (if present),
+                          else fall back to the `diagnosis` field
+      - PTB Diagnostic  → already English; use the `diagnosis` field
+    """
+    extra = patient.extra_info or {}
+
+    if patient.dataset_source in ("cpsc_2018", "georgia_12lead"):
+        return describe_snomed(extra.get("snomed_codes"))
+
+    if patient.dataset_source == "ptb_xl":
+        scp = extra.get("scp_codes")
+        if scp:
+            return describe_scp(scp)
+        return [patient.diagnosis] if patient.diagnosis else []
+
+    if patient.dataset_source == "ptb_diagnostic" and patient.diagnosis:
+        return [patient.diagnosis]
+
+    return []
 
 
 # ─── Doctor endpoints ──────────────────────────────────────────────────────────
@@ -267,6 +299,7 @@ def patient_clinical_info(request, patient_id):
             "duration_seconds": ecg_record.duration_seconds,
             "channel_names": ecg_record.channel_names,
         },
+        "diagnoses": _build_diagnoses_list(patient),
     })
 
 
@@ -681,6 +714,102 @@ def diagnosis_summary(request):
 def split_stats(request):
     """
     GET /api/v1/patients/split-stats/
+
+    UPGRADED: now returns train/val/test AND per-dataset breakdown.
+    The old keys (ecg_records, patient_diagnosis_classes) stay unchanged,
+    so the existing DatasetOverviewScreen keeps working.
+    New key: `per_dataset` — added for the new dataset tag UI.
+    """
+    total = ECGRecord.objects.count()
+    if total == 0:
+        return Response({"error": "No ECGRecords found"})
+
+    train = ECGRecord.objects.filter(split="train").count()
+    val = ECGRecord.objects.filter(split="validation").count()
+    test = ECGRecord.objects.filter(split="test").count()
+    unassigned = ECGRecord.objects.filter(split__isnull=True).count()
+
+    class_stats = {}
+    for cls in ["normal", "mi", "mimic", "other"]:
+        class_stats[cls] = Patient.objects.filter(diagnosis_class=cls).count()
+
+    # ── NEW: per-dataset breakdown ──────────────────────────────────────────
+    per_dataset = []
+    for source_code, source_label in Patient.DATASET_SOURCE_CHOICES:
+        patients_in_source = Patient.objects.filter(dataset_source=source_code)
+        records_in_source = ECGRecord.objects.filter(patient__dataset_source=source_code)
+        per_dataset.append({
+            "source": source_code,
+            "source_display": source_label,
+            "patient_count": patients_in_source.count(),
+            "record_count": records_in_source.count(),
+            "train": records_in_source.filter(split="train").count(),
+            "validation": records_in_source.filter(split="validation").count(),
+            "test": records_in_source.filter(split="test").count(),
+        })
+
+    return Response({
+        "ecg_records": {
+            "total": total,
+            "train": {"count": train, "percent": round(train / total * 100, 1)},
+            "validation": {"count": val, "percent": round(val / total * 100, 1)},
+            "test": {"count": test, "percent": round(test / total * 100, 1)},
+            "unassigned": unassigned,
+        },
+        "patient_diagnosis_classes": class_stats,
+        "per_dataset": per_dataset,
+    })
+
+
+@api_view(["GET"])
+@permission_classes([IsDoctor])
+def dataset_overview(request):
+    """
+    GET /api/v1/patients/dataset-overview/
+
+    NEW endpoint — returns per-dataset class distribution.
+    For each of the 4 datasets, shows how many patients fall into
+    normal / mi / mimic / other.
+
+    Used by the new Dataset Overview screen that answers the senior's
+    question: "What does each dataset contribute?"
+    """
+    CLASSES = ["normal", "mi", "mimic", "other"]
+    datasets = []
+
+    for source_code, source_label in Patient.DATASET_SOURCE_CHOICES:
+        qs = Patient.objects.filter(dataset_source=source_code)
+        total_patients = qs.count()
+        if total_patients == 0:
+            continue  # skip datasets that are not yet ingested
+
+        class_breakdown = {}
+        for cls in CLASSES:
+            count = qs.filter(diagnosis_class=cls).count()
+            class_breakdown[cls] = {
+                "count": count,
+                "percent": round(count / total_patients * 100, 1),
+            }
+
+        record_count = ECGRecord.objects.filter(
+            patient__dataset_source=source_code
+        ).count()
+
+        datasets.append({
+            "source": source_code,
+            "source_display": source_label,
+            "patient_count": total_patients,
+            "record_count": record_count,
+            "classes": class_breakdown,
+        })
+
+    return Response({
+        "datasets": datasets,
+        "grand_total_patients": Patient.objects.count(),
+        "grand_total_records": ECGRecord.objects.count(),
+    })
+    """
+    GET /api/v1/patients/split-stats/
     Step 3 verification — shows train/val/test split distribution.
     """
     total = ECGRecord.objects.count()
@@ -818,6 +947,7 @@ def patient_me_clinical_info(request):
             "duration_seconds": ecg_record.duration_seconds,
             "channel_names": ecg_record.channel_names,
         },
+        "diagnoses": _build_diagnoses_list(patient),
     })
 
 
