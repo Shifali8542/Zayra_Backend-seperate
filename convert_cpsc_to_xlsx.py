@@ -28,18 +28,97 @@ OUTPUT_PATH = "/Users/shifaligupta/Desktop/ZAYRA DOC/CPSC_converted.xlsx"
 # ──────────────────────────────────────────────────────────────
 
 
-# CPSC diagnosis label map (standard CPSC 2018 challenge labels)
-CPSC_LABEL_MAP = {
-    "1": "Normal",
-    "2": "Atrial Fibrillation",
-    "3": "First-degree AV Block",
-    "4": "Left Bundle Branch Block",
-    "5": "Right Bundle Branch Block",
-    "6": "ST-depression",
-    "7": "ST-elevation",
-    "8": "Premature Atrial Contraction",
-    "9": "Premature Ventricular Contraction",
+# ──────────────────────────────────────────────────────────────
+# CPSC SNOMED-CT diagnosis labels
+# ──────────────────────────────────────────────────────────────
+# CPSC .hea files store SNOMED-CT codes in the #Dx line, e.g. "59118001".
+# These are the same codes our backend already maps in
+# apps/patients/utils/code_descriptions.py — same names used here for
+# consistency between the Excel export and the doctor app.
+SNOMED_LABEL_MAP = {
+    # Rhythm
+    "426783006": "Sinus rhythm",
+    "426177001": "Sinus bradycardia",
+    "427084000": "Sinus tachycardia",
+    "425623009": "Sinus tachycardia",
+    "427393009": "Sinus arrhythmia",
+    "164889003": "Atrial fibrillation",
+    "164890007": "Atrial flutter",
+    "284470004": "Premature atrial contraction",
+    "164884008": "Premature ventricular contraction",
+    "427172004": "Premature ventricular contraction",
+    "63593006":  "Supraventricular premature beat",
+    "17338001":  "Ventricular premature beat",
+
+    # Conduction
+    "270492004": "First-degree AV block",
+    "195042002": "Second-degree AV block",
+    "54016002":  "Second-degree AV block (Mobitz I)",
+    "28189009":  "Second-degree AV block (Mobitz II)",
+    "27885002":  "Complete AV block",
+    "164909002": "Left bundle branch block",
+    "59118001":  "Right bundle branch block",
+    "713426002": "Incomplete right bundle branch block",
+    "713427006": "Complete right bundle branch block",
+    "445118002": "Left anterior fascicular block",
+    "445211001": "Left posterior fascicular block",
+    "698252002": "Nonspecific intraventricular block",
+
+    # ST / T wave
+    "164931005": "ST elevation",
+    "429622005": "ST depression",
+    "164930006": "ST elevation",
+    "164934002": "T wave abnormality",
+    "59931005":  "T wave inversion",
+    "164917005": "Q wave abnormality",
+    "55930002":  "ST-T changes",
+
+    # Infarction / hypertrophy
+    "164865005": "Myocardial infarction",
+    "57054005":  "Acute myocardial infarction",
+    "164873001": "Left ventricular hypertrophy",
+    "89792004":  "Right ventricular hypertrophy",
+    "446358003": "Left atrial enlargement",
+    "446813000": "Right atrial enlargement",
+
+    # QT / QRS / pacing
+    "111975006": "Prolonged QT interval",
+    "164947007": "Prolonged PR interval",
+    "164951009": "Abnormal QRS",
+    "251146004": "Low QRS voltages",
+    "10370003":  "Pacing rhythm",
+    "74390002":  "Wolff-Parkinson-White syndrome",
 }
+
+
+def describe_snomed(raw: str) -> str:
+    """
+    Convert a comma-separated SNOMED string into readable name(s).
+
+    Examples:
+        "59118001"                            → "Right bundle branch block"
+        "426177001,425623009,164934002"       → "Sinus bradycardia, Sinus tachycardia, T wave abnormality"
+        ""                                    → "Unknown"
+        "999999999"                           → "Unknown (999999999)"
+
+    Mirrors the backend's apps/patients/utils/code_descriptions.py logic
+    so the Excel export uses the same human-readable names as the doctor app.
+    """
+    if not raw:
+        return "Unknown"
+
+    names = []
+    seen = set()
+    for code in raw.split(","):
+        code = code.strip()
+        if not code or code.lower() == "unknown":
+            continue
+        name = SNOMED_LABEL_MAP.get(code, f"Unknown ({code})")
+        if name not in seen:
+            names.append(name)
+            seen.add(name)
+
+    return ", ".join(names) if names else "Unknown"
 
 # Standard 12 CPSC lead names
 CPSC_LEADS = ["I", "II", "III", "aVR", "aVL", "aVF", "V1", "V2", "V3", "V4", "V5", "V6"]
@@ -91,8 +170,9 @@ def parse_hea_file(hea_path):
             elif lower.startswith("dx:"):
                 dx_raw = comment.split(":", 1)[1].strip()
                 meta["dx_code"] = dx_raw
-                # Map to label if single digit code
-                meta["dx_label"] = CPSC_LABEL_MAP.get(dx_raw, dx_raw)
+                # Convert SNOMED code(s) → human-readable name(s).
+                # Example: "59118001" → "Right bundle branch block"
+                meta["dx_label"] = describe_snomed(dx_raw)
             elif lower.startswith("rx:"):
                 meta["rx"] = comment.split(":", 1)[1].strip()
             elif lower.startswith("hx:"):

@@ -40,14 +40,20 @@ class PatientListSerializer(serializers.ModelSerializer):
     Used in: GET /api/v1/patients/ (doctor gets list of all patients)
     Lightweight — summary fields only.
 
-    NEW: dataset_source + dataset_source_display expose which dataset
+    dataset_source + dataset_source_display expose which dataset
     the patient came from, so the frontend can show a colored tag on
     each patient card (PTB / PTB-XL / CPSC / Georgia).
+
+    display_diagnosis — human-readable diagnosis name for ALL datasets:
+      - CPSC / Georgia  → converts SNOMED codes via describe_snomed()
+      - PTB-XL / PTB    → Patient.diagnosis is already human-readable
+    Reuses describe_snomed() from code_descriptions — no duplicate logic.
     """
     record_count = serializers.IntegerField(source="ecg_records.count", read_only=True)
     dataset_source_display = serializers.CharField(
         source="get_dataset_source_display", read_only=True
     )
+    display_diagnosis = serializers.SerializerMethodField()
 
     class Meta:
         model = Patient
@@ -55,7 +61,21 @@ class PatientListSerializer(serializers.ModelSerializer):
             "id", "patient_code", "age", "sex",
             "diagnosis", "diagnosis_class", "record_count",
             "dataset_source", "dataset_source_display",
+            "display_diagnosis",
         ]
+
+    def get_display_diagnosis(self, obj: Patient) -> str | None:
+        """
+        Returns a single human-readable diagnosis string for the patient list card.
+        CPSC/Georgia patients have raw SNOMED codes in Patient.diagnosis — convert
+        the first code to a readable name. PTB/PTB-XL already have readable text.
+        """
+        extra = obj.extra_info or {}
+        if obj.dataset_source in ("cpsc_2018", "georgia_12lead"):
+            names = describe_snomed(extra.get("snomed_codes"))
+            return names[0] if names else obj.diagnosis
+        # PTB Diagnostic + PTB-XL: diagnosis field is already human-readable
+        return obj.diagnosis
 
 
 class PatientDetailSerializer(serializers.ModelSerializer):

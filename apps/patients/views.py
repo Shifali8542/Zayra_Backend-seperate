@@ -128,19 +128,25 @@ def patient_list(request):
     """
     from rest_framework.pagination import PageNumberPagination
 
+    from django.db.models import Q
+
     queryset = Patient.objects.prefetch_related("ecg_records").all()
 
     search = request.query_params.get("search")
     if search:
         queryset = queryset.filter(
-            patient_code__icontains=search
-        ) | queryset.filter(
-            diagnosis__icontains=search
+            Q(patient_code__icontains=search) | Q(diagnosis__icontains=search)
         )
 
     diagnosis = request.query_params.get("diagnosis")
     if diagnosis:
-        queryset = queryset.filter(diagnosis__icontains=diagnosis)
+        # If the value is one of the 4 ZAYRA classes, filter the AI column.
+        # Otherwise fall back to free-text search on the raw `diagnosis` field
+        # (so future searches like ?diagnosis=infarction keep working).
+        if diagnosis.lower() in ("normal", "mi", "mimic", "other"):
+            queryset = queryset.filter(diagnosis_class=diagnosis.lower())
+        else:
+            queryset = queryset.filter(diagnosis__icontains=diagnosis)
 
     sex = request.query_params.get("sex")
     if sex:
@@ -702,10 +708,16 @@ def diagnosis_summary(request):
         .annotate(count=Count("id"))
         .order_by("-count")
     )
+    # Unified 4-class counts — used by Dashboard overview cards
+    class_stats = {
+        cls: Patient.objects.filter(diagnosis_class=cls).count()
+        for cls in ["normal", "mi", "mimic", "other"]
+    }
     return Response({
         "total_patients": Patient.objects.count(),
         "total_records": ECGRecord.objects.count(),
         "by_diagnosis": list(summary),
+        "diagnosis_class_stats": class_stats,
     })
 
 
