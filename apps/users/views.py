@@ -1,22 +1,11 @@
 """
 apps/users/views.py
-===================
-WHY THIS FILE EXISTS:
-  Handles all authentication logic: register, login, logout, profile.
-  These views deal with WHO you are — not what health data you have.
 
-WHAT CHANGED vs BEFORE:
-  - Same logic, same endpoints
-  - profile() view now imports permissions from apps.users.permissions (correct location)
-  - Removed the inline import of Patient from users/views.py
-    (doctors count is now fetched from apps.patients — a cross-app import, which is fine)
-  
-ENDPOINTS THIS FILE OWNS:
-  POST /api/v1/auth/register/user/    → patient registration
-  POST /api/v1/auth/register/doctor/  → doctor registration
-  POST /api/v1/auth/login/            → login, returns JWT
-  POST /api/v1/auth/logout/           → blacklist refresh token
-  GET  /api/v1/auth/profile/          → current user profile
+WHAT CHANGED (Doctor-Patient Assignment feature):
+  - profile() view: patient_count now shows only assigned patients for the
+    logged-in doctor (not total DB count). ecg_record_count follows the same.
+  - All other views (register_patient, register_doctor, login, logout):
+    COMPLETELY UNCHANGED.
 """
 
 from django.contrib.auth import get_user_model
@@ -124,15 +113,29 @@ def profile(request):
     """
     GET /api/v1/auth/profile/
     Returns logged-in user profile.
-    Doctors also get patient_count and ecg_record_count summary.
+
+    CHANGED: patient_count and ecg_record_count now reflect ONLY the
+    logged-in doctor's assigned patients (not total DB count).
+    This makes the dashboard cards accurate for each doctor.
     """
     data = UserProfileSerializer(request.user).data
 
     if request.user.role in ("doctor", "admin"):
-        # Cross-app import is acceptable — users/views.py is allowed to READ
-        # from patients app (one-way dependency: users → patients is OK)
-        from apps.patients.models import Patient, ECGRecord
-        data["patient_count"] = Patient.objects.count()
-        data["ecg_record_count"] = ECGRecord.objects.count()
+        from apps.patients.models import Patient, ECGRecord, DoctorPatientAssignment
+
+        if request.user.role == "admin":
+            # Admin sees totals across all patients
+            data["patient_count"]    = Patient.objects.count()
+            data["ecg_record_count"] = ECGRecord.objects.count()
+        else:
+            # Doctor sees only their assigned patients
+            assigned_ids = DoctorPatientAssignment.objects.filter(
+                doctor=request.user
+            ).values_list("patient_id", flat=True)
+
+            data["patient_count"]    = len(assigned_ids)
+            data["ecg_record_count"] = ECGRecord.objects.filter(
+                patient_id__in=assigned_ids
+            ).count()
 
     return Response(data)

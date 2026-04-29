@@ -1,19 +1,10 @@
 """
 apps/patients/models.py
 
-WHY THIS FILE EXISTS:
-  This file owns PATIENT HEALTH DATA — ECG records, diagnoses, splits.
-  Think of it as the "medical records room" — only patient clinical data lives here.
-
-WHAT STAYED:
-  - Patient (demographics + diagnosis + split)
-  - ECGRecord (the actual ECG file metadata)
-  - All existing fields unchanged — NO DATA LOSS
-
-WHY SPLIT THIS WAY:
-  Patient = "who is the person and what is their ECG file"
-  CardioAssessment = "what did the AI conclude about their heart"
-  These are different concerns → different apps → easier to find + maintain.
+WHAT CHANGED (Doctor-Patient Assignment feature):
+  - Added DoctorPatientAssignment model at the bottom of this file.
+  - All existing models (Patient, ECGRecord, ProcessedECGRecord) are UNCHANGED.
+  - No existing field, method, or Meta is modified.
 """
 
 from django.db import models
@@ -22,7 +13,6 @@ from django.db import models
 class Patient(models.Model):
     """
     Patient from PTB Diagnostic / PTB-XL ECG Database.
-    
     Stores demographic info and diagnosis from the dataset.
     patient_code is the unique ID from the dataset (e.g., "patient001", "HR00001").
     """
@@ -39,9 +29,6 @@ class Patient(models.Model):
     sex = models.CharField(max_length=10, null=True, blank=True)
     diagnosis = models.TextField(null=True, blank=True)
 
-    # diagnosis_class = mapped from raw diagnosis to 4 AI classes
-    # Used internally by the AI model (Step 2 of training pipeline)
-    # Not shown on doctor/patient screens
     diagnosis_class = models.CharField(
         max_length=10,
         choices=DIAGNOSIS_CLASS_CHOICES,
@@ -51,8 +38,8 @@ class Patient(models.Model):
         help_text="Mapped class: normal / mi / mimic / other"
     )
 
-    # Any extra metadata from the dataset (JSON blob)
     extra_info = models.JSONField(default=dict, blank=True)
+
     DATASET_SOURCE_CHOICES = [
         ("ptb_diagnostic",  "PTB Diagnostic"),
         ("ptb_xl",          "PTB-XL"),
@@ -69,7 +56,7 @@ class Patient(models.Model):
         help_text="Which dataset this patient came from",
     )
     created_at = models.DateTimeField(auto_now_add=True)
-    
+
     class Meta:
         ordering = ["patient_code"]
 
@@ -80,7 +67,6 @@ class Patient(models.Model):
 class ECGRecord(models.Model):
     """
     Individual ECG recording session for a patient.
-    
     One patient can have multiple ECG records.
     file_path points to the actual PTB/PTB-XL .dat/.hea files on disk.
     split = train/validation/test — used by AI training pipeline (Step 3).
@@ -105,8 +91,6 @@ class ECGRecord(models.Model):
     num_samples = models.IntegerField(null=True, blank=True)
     duration_seconds = models.FloatField(null=True, blank=True)
 
-    # split = which bucket this record belongs to for AI training
-    # Internal field — not visible on any public screen
     split = models.CharField(
         max_length=10,
         choices=SPLIT_CHOICES,
@@ -128,14 +112,7 @@ class ECGRecord(models.Model):
 class ProcessedECGRecord(models.Model):
     """
     Step 4 output — stores preprocessing results for one ECGRecord.
-
-    Created by POST /api/v1/patients/<id>/preprocess/
-    One-to-one with ECGRecord — each record has at most one
-    preprocessed version at any time.
-
     beats_file_path stores the .npy file location on disk.
-    The actual beat tensor (num_beats, num_leads, 400) is too large
-    for the database — it lives on the filesystem.
     """
 
     STATUS_CHOICES = [
@@ -156,26 +133,16 @@ class ProcessedECGRecord(models.Model):
         default="pending",
         db_index=True,
     )
-    # Beat tensor saved as .npy file
     beats_file_path = models.CharField(max_length=500, blank=True, null=True)
-
-    # Shape info — stored as plain fields for fast API responses
     num_beats  = models.IntegerField(null=True, blank=True)
     num_leads  = models.IntegerField(null=True, blank=True)
     beat_length = models.IntegerField(default=400)
-
-    # Sampling rate after resampling (always 500)
     sampling_rate = models.IntegerField(default=500)
-
-    # Normalization stats (from training split) — stored as JSON lists
-    # val/test records use these stats from the train record
     norm_mean = models.JSONField(null=True, blank=True)
     norm_std  = models.JSONField(null=True, blank=True)
-
-    # Original sampling rate before resampling
     original_fs = models.IntegerField(null=True, blank=True)
 
-    # ── Step 5 SQI fields — populated by run_sqi_gate command ────────────────
+    # Step 5 SQI fields
     sqi_applied         = models.BooleanField(default=False, db_index=True)
     sqi_beats_file_path = models.CharField(max_length=500, blank=True, null=True)
     sqi_num_clean       = models.IntegerField(null=True, blank=True)
@@ -190,3 +157,66 @@ class ProcessedECGRecord(models.Model):
 
     def __str__(self):
         return f"Preprocessed [{self.status}] — {self.ecg_record}"
+
+
+# ─── NEW: Doctor-Patient Assignment ───────────────────────────────────────────
+
+class DoctorPatientAssignment(models.Model):
+    """
+    Maps each doctor to their assigned 50 patients (across 4 datasets).
+
+    WHY THIS MODEL EXISTS:
+      With ~40,000 patients in the DB, every doctor query was scanning all
+      records. This table is the single source of truth for who sees what.
+      Every patient-related API query now filters through this table —
+      a doctor sees only their 50 rows, making all queries near-instant.
+
+    ASSIGNMENT QUOTA (per doctor):
+      PTB Diagnostic  →  10 patients
+      PTB-XL          →  20 patients
+      CPSC 2018       →  10 patients
+      Georgia 12-Lead →  10 patients
+      ─────────────────────────────
+      Total           →  50 patients per doctor × 4 doctors = 200 rows total
+
+    UNIQUENESS:
+      The unique_together constraint ensures a patient can only be assigned
+      to one doctor. No duplicates across doctors possible at the DB level.
+    """
+
+    doctor = models.ForeignKey(
+        "users.User",
+        on_delete=models.CASCADE,
+        related_name="assigned_patients",
+        limit_choices_to={"role": "doctor"},
+        help_text="Doctor this assignment belongs to.",
+    )
+    patient = models.ForeignKey(
+        Patient,
+        on_delete=models.CASCADE,
+        related_name="doctor_assignments",
+        help_text="Patient assigned to the doctor.",
+    )
+    dataset_source = models.CharField(
+        max_length=20,
+        choices=Patient.DATASET_SOURCE_CHOICES,
+        help_text="Which dataset this patient came from (denormalized for fast filtering).",
+    )
+    assigned_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["doctor", "dataset_source", "patient__patient_code"]
+        # One patient → one doctor only. Prevents any overlap between doctors.
+        unique_together = [["doctor", "patient"]]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["patient"],
+                name="patient_assigned_to_one_doctor_only",
+            )
+        ]
+
+    def __str__(self):
+        return (
+            f"Dr. {self.doctor.get_full_name()} → "
+            f"{self.patient.patient_code} [{self.dataset_source}]"
+        )
