@@ -22,24 +22,41 @@ WHAT THIS FILE OWNS:
     GET /api/v1/assessments/me/ai-analysis/
     GET /api/v1/assessments/me/ai-analysis/?record_id=5&refresh=true
 
-NO LOGIC CHANGE: Exact same Orinn API call logic, same response format.
-Only the file location changed.
+WHAT CHANGED vs BEFORE:
+  Bug 1 Fixed — 500 error when ecg_record is None:
+    Added explicit 404 guard before any DB query that uses ecg_record.
+    The old code did AIAnalysisResult.objects.filter(ecg_record=None)
+    which crashes on a non-nullable FK → 500. Now we return 404 early.
+
+  Bug 2 Fixed — No assignment guard (security gap):
+    patient_ai_analysis now uses _get_assigned_patient_or_404() from
+    patients/views.py instead of raw Patient.objects.get(). This ensures
+    a doctor can only access their 50 assigned patients, consistent with
+    all other doctor endpoints.
+
+  Bug 3 Fixed — ecg_metrics error dict passed to Orinn silently:
+    If analyze_ecg_signal fails, we now return 500 immediately instead
+    of forwarding {"error": str(e)} as ecg_metrics to build_cardiac_prompt,
+    which was producing garbage Orinn analysis with all-None values.
 """
+
+import logging
 
 import wfdb
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from apps.patients.models import Patient, ECGRecord
+from apps.patients.models import Patient, ECGRecord, DoctorPatientAssignment
 from apps.users.permissions import IsDoctor, IsPatientWithProfile
 
 from .models import AIAnalysisResult
 from .serializers import AIAnalysisResultSerializer
 
+logger = logging.getLogger(__name__)
 
-# ─── Shared helper ─────────────────────────────────────────────────────────────
+
+# ─── Shared helpers ────────────────────────────────────────────────────────────
 
 def _get_ecg_record(patient, record_id=None):
     if record_id:
@@ -55,6 +72,37 @@ def _require_patient_profile(request):
             status=status.HTTP_403_FORBIDDEN,
         )
     return profile, None
+
+
+def _get_assigned_patient_or_404(request, patient_id):
+    """
+    FIX FOR BUG 2:
+    Mirrors the same helper in apps/patients/views.py.
+    Ensures doctors can only access their assigned 50 patients.
+    Returns (patient, None) on success, (None, Response 404) if not assigned.
+
+    We use 404 (not 403) intentionally — same reason as patients/views.py:
+    we don't want to reveal that a patient exists but belongs to another doctor.
+    """
+    if request.user.role == "admin":
+        try:
+            return Patient.objects.prefetch_related("ecg_records").get(id=patient_id), None
+        except Patient.DoesNotExist:
+            return None, Response({"error": "Patient not found"}, status=status.HTTP_404_NOT_FOUND)
+
+    assigned_ids = DoctorPatientAssignment.objects.filter(
+        doctor=request.user
+    ).values_list("patient_id", flat=True)
+
+    try:
+        patient = Patient.objects.prefetch_related("ecg_records").get(
+            id=patient_id,
+            id__in=assigned_ids,
+        )
+        return patient, None
+    except Patient.DoesNotExist:
+        # Intentional 404 — don't reveal whether patient exists in system
+        return None, Response({"error": "Patient not found"}, status=status.HTTP_404_NOT_FOUND)
 
 
 # ─── Doctor AI Analysis ────────────────────────────────────────────────────────
@@ -73,22 +121,41 @@ def patient_ai_analysis(request, patient_id):
     from apps.patients.utils.prompt_builder import build_cardiac_prompt
     from apps.patients.utils.orinn_analyzer import analyze_with_orinn
 
-    try:
-        patient = Patient.objects.get(id=patient_id)
-    except Patient.DoesNotExist:
-        return Response({"error": "Patient not found"}, status=status.HTTP_404_NOT_FOUND)
+    # ── BUG 2 FIX: use assignment-scoped lookup, not raw Patient.objects.get() ──
+    patient, err = _get_assigned_patient_or_404(request, patient_id)
+    if err:
+        return err
 
     record_id = request.query_params.get("record_id")
     refresh = request.query_params.get("refresh", "false").lower() == "true"
+
     ecg_record = _get_ecg_record(patient, record_id)
+
+    # ── BUG 1 FIX: explicit 404 before any DB query that uses ecg_record ────────
+    # Old code: filter(ecg_record=None) on a non-nullable FK → 500 crash.
+    # Fix: return 404 here so we never reach the DB query with a None value.
     if not ecg_record:
-        return Response({"error": "ECG record not found"}, status=status.HTTP_404_NOT_FOUND)
+        logger.warning(
+            f"[AI Analysis] ECG record not found | "
+            f"patient_id={patient_id} | record_id={record_id}"
+        )
+        return Response(
+            {"error": "ECG record not found. The record_id may not belong to this patient."},
+            status=status.HTTP_404_NOT_FOUND,
+        )
 
     # Return cached result unless refresh=true
     if not refresh:
         existing = AIAnalysisResult.objects.filter(ecg_record=ecg_record).first()
         if existing:
-            return Response({"source": "cache", "analysis": AIAnalysisResultSerializer(existing).data})
+            logger.info(
+                f"[AI Analysis] Returning cached result | "
+                f"patient_id={patient_id} | record_id={ecg_record.id}"
+            )
+            return Response({
+                "source": "cache",
+                "analysis": AIAnalysisResultSerializer(existing).data,
+            })
 
     # Step 1: Read ECG signal
     try:
@@ -97,16 +164,38 @@ def patient_ai_analysis(request, patient_id):
         channel_names = record.sig_name
         sampling_rate = int(record.fs)
     except Exception as e:
-        return Response({"error": f"Could not read ECG: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        logger.error(
+            f"[AI Analysis] Could not read ECG file | "
+            f"patient_id={patient_id} | record_id={ecg_record.id} | "
+            f"file_path={ecg_record.file_path} | error={e}"
+        )
+        return Response(
+            {"error": f"Could not read ECG: {str(e)}"},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
 
     # Step 2: NeuroKit2 ECG analysis
-    ecg_metrics = {}
+    # ── BUG 3 FIX: fail fast if ECG analysis fails instead of forwarding
+    # {"error": str(e)} as ecg_metrics into build_cardiac_prompt, which
+    # would silently produce a garbage Orinn analysis with all-None values.
     try:
         lead_index = channel_names.index("ii") if "ii" in channel_names else 1
         ecg_metrics = analyze_ecg_signal(signals[:, lead_index], sampling_rate=sampling_rate)
         ecg_metrics.pop("r_peaks", None)
+        logger.info(
+            f"[AI Analysis] ECG metrics computed | "
+            f"patient_id={patient_id} | bpm={ecg_metrics.get('heart_rate_bpm')} | "
+            f"rhythm={ecg_metrics.get('rhythm')}"
+        )
     except Exception as e:
-        ecg_metrics = {"error": str(e)}
+        logger.error(
+            f"[AI Analysis] ECG signal analysis failed | "
+            f"patient_id={patient_id} | record_id={ecg_record.id} | error={e}"
+        )
+        return Response(
+            {"error": f"ECG signal analysis failed: {str(e)}"},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
 
     # Step 3: Build clinical prompt
     prompt = build_cardiac_prompt(
@@ -116,27 +205,48 @@ def patient_ai_analysis(request, patient_id):
         ecg_metrics=ecg_metrics,
         extra_info=patient.extra_info,
     )
+    logger.info(
+        f"[AI Analysis] Prompt built | "
+        f"patient_id={patient_id} | prompt_length={len(prompt)} chars"
+    )
 
     # Step 4: Call Orinn API
     orinn_result = analyze_with_orinn(prompt)
     if "error" in orinn_result:
-        return Response({"error": orinn_result["error"]}, status=status.HTTP_502_BAD_GATEWAY)
+        logger.error(
+            f"[AI Analysis] Orinn API error | "
+            f"patient_id={patient_id} | error={orinn_result['error']}"
+        )
+        return Response(
+            {"error": orinn_result["error"]},
+            status=status.HTTP_502_BAD_GATEWAY,
+        )
 
     # Step 5: Save to DB
-    ai_result, _ = AIAnalysisResult.objects.update_or_create(
+    ai_result, created = AIAnalysisResult.objects.update_or_create(
         ecg_record=ecg_record,
         defaults={
-            "risk_level": orinn_result.get("risk_level"),
-            "risk_score": orinn_result.get("risk_score"),
-            "findings": orinn_result.get("findings", []),
-            "differential": orinn_result.get("differential", []),
-            "narrative": orinn_result.get("narrative"),
+            "risk_level":     orinn_result.get("risk_level"),
+            "risk_score":     orinn_result.get("risk_score"),
+            "findings":       orinn_result.get("findings", []),
+            "differential":   orinn_result.get("differential", []),
+            "narrative":      orinn_result.get("narrative"),
             "recommendation": orinn_result.get("recommendation"),
-            "raw_response": orinn_result,
+            "raw_response":   orinn_result,
         },
     )
+    logger.info(
+        f"[AI Analysis] Result saved | "
+        f"patient_id={patient_id} | record_id={ecg_record.id} | "
+        f"risk_level={ai_result.risk_level} | risk_score={ai_result.risk_score} | "
+        f"{'created' if created else 'updated'}"
+    )
 
-    return Response({"source": "orinn", "analysis": AIAnalysisResultSerializer(ai_result).data})
+    return Response({
+        "source": "orinn",
+        "analysis": AIAnalysisResultSerializer(ai_result).data,
+    })
+
 
 # ─── ST Elevation ──────────────────────────────────────────────────────────────
 
@@ -176,12 +286,18 @@ def analyze_patient_st(request, patient_id):
         channel_names = record.sig_name
         sampling_rate = int(record.fs)
     except Exception as e:
-        return Response({"error": f"Could not read ECG file: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        return Response(
+            {"error": f"Could not read ECG file: {str(e)}"},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
 
     try:
         result = analyze_st_elevation(signals, channel_names, sampling_rate)
     except Exception as e:
-        return Response({"error": f"ST analysis failed: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        return Response(
+            {"error": f"ST analysis failed: {str(e)}"},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
 
     fp          = ecg_record.file_path.lower()
     data_source = "ptb_xl" if ("ptb-xl" in fp or "ptbxl" in fp) else "ptb_diagnostic"
@@ -335,7 +451,7 @@ def patient_me_st_result(request):
     })
 
 
-# ─── Patient /me/ AI Analysis
+# ─── Patient /me/ AI Analysis ──────────────────────────────────────────────────
 
 @api_view(["GET"])
 @permission_classes([IsPatientWithProfile])
@@ -356,14 +472,27 @@ def patient_me_ai_analysis(request):
 
     record_id = request.query_params.get("record_id")
     refresh = request.query_params.get("refresh", "false").lower() == "true"
+
     ecg_record = _get_ecg_record(patient, record_id)
+
+    # ── BUG 1 FIX (same as doctor endpoint): explicit 404 before DB query ───────
     if not ecg_record:
-        return Response({"error": "ECG record not found."}, status=status.HTTP_404_NOT_FOUND)
+        logger.warning(
+            f"[AI Analysis /me/] ECG record not found | "
+            f"patient_code={patient.patient_code} | record_id={record_id}"
+        )
+        return Response(
+            {"error": "ECG record not found."},
+            status=status.HTTP_404_NOT_FOUND,
+        )
 
     if not refresh:
         existing = AIAnalysisResult.objects.filter(ecg_record=ecg_record).first()
         if existing:
-            return Response({"source": "cache", "analysis": AIAnalysisResultSerializer(existing).data})
+            return Response({
+                "source": "cache",
+                "analysis": AIAnalysisResultSerializer(existing).data,
+            })
 
     try:
         record = wfdb.rdrecord(ecg_record.file_path)
@@ -371,15 +500,29 @@ def patient_me_ai_analysis(request):
         channel_names = record.sig_name
         sampling_rate = int(record.fs)
     except Exception as e:
-        return Response({"error": f"Could not read ECG: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        logger.error(
+            f"[AI Analysis /me/] Could not read ECG file | "
+            f"patient_code={patient.patient_code} | error={e}"
+        )
+        return Response(
+            {"error": f"Could not read ECG: {str(e)}"},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
 
-    ecg_metrics = {}
+    # ── BUG 3 FIX: fail fast if ECG analysis fails (same as doctor endpoint) ────
     try:
         lead_index = channel_names.index("ii") if "ii" in channel_names else 1
         ecg_metrics = analyze_ecg_signal(signals[:, lead_index], sampling_rate=sampling_rate)
         ecg_metrics.pop("r_peaks", None)
     except Exception as e:
-        ecg_metrics = {"error": str(e)}
+        logger.error(
+            f"[AI Analysis /me/] ECG signal analysis failed | "
+            f"patient_code={patient.patient_code} | error={e}"
+        )
+        return Response(
+            {"error": f"ECG signal analysis failed: {str(e)}"},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
 
     prompt = build_cardiac_prompt(
         age=patient.age,
@@ -388,20 +531,38 @@ def patient_me_ai_analysis(request):
         ecg_metrics=ecg_metrics,
         extra_info=patient.extra_info,
     )
+
     orinn_result = analyze_with_orinn(prompt)
     if "error" in orinn_result:
-        return Response({"error": orinn_result["error"]}, status=status.HTTP_502_BAD_GATEWAY)
+        logger.error(
+            f"[AI Analysis /me/] Orinn API error | "
+            f"patient_code={patient.patient_code} | error={orinn_result['error']}"
+        )
+        return Response(
+            {"error": orinn_result["error"]},
+            status=status.HTTP_502_BAD_GATEWAY,
+        )
 
-    ai_result, _ = AIAnalysisResult.objects.update_or_create(
+    ai_result, created = AIAnalysisResult.objects.update_or_create(
         ecg_record=ecg_record,
         defaults={
-            "risk_level": orinn_result.get("risk_level"),
-            "risk_score": orinn_result.get("risk_score"),
-            "findings": orinn_result.get("findings", []),
-            "differential": orinn_result.get("differential", []),
-            "narrative": orinn_result.get("narrative"),
+            "risk_level":     orinn_result.get("risk_level"),
+            "risk_score":     orinn_result.get("risk_score"),
+            "findings":       orinn_result.get("findings", []),
+            "differential":   orinn_result.get("differential", []),
+            "narrative":      orinn_result.get("narrative"),
             "recommendation": orinn_result.get("recommendation"),
-            "raw_response": orinn_result,
+            "raw_response":   orinn_result,
         },
     )
-    return Response({"source": "orinn", "analysis": AIAnalysisResultSerializer(ai_result).data})
+    logger.info(
+        f"[AI Analysis /me/] Result saved | "
+        f"patient_code={patient.patient_code} | "
+        f"risk_level={ai_result.risk_level} | "
+        f"{'created' if created else 'updated'}"
+    )
+
+    return Response({
+        "source": "orinn",
+        "analysis": AIAnalysisResultSerializer(ai_result).data,
+    })

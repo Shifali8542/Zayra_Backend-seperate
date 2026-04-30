@@ -730,12 +730,29 @@ def diagnosis_summary(request):
 
     assigned_qs = _get_assigned_patients(request)
 
-    summary = (
-        assigned_qs
-        .values("diagnosis")
-        .annotate(count=Count("id"))
-        .order_by("-count")
+    from collections import Counter
+    from .utils.code_descriptions import describe_snomed, describe_scp
+
+    def _resolve_display_diagnosis(patient) -> str:
+        extra = patient.extra_info or {}
+        if patient.dataset_source in ("cpsc_2018", "georgia_12lead"):
+            names = describe_snomed(extra.get("snomed_codes"))
+            return names[0] if names else (patient.diagnosis or "N/A")
+        if patient.dataset_source == "ptb_xl":
+            scp = extra.get("scp_codes")
+            if scp:
+                names = describe_scp(scp)
+                return names[0] if names else (patient.diagnosis or "N/A")
+        return patient.diagnosis or "N/A"
+
+    display_counts = Counter(
+         _resolve_display_diagnosis(p)
+        for p in assigned_qs.only("diagnosis", "dataset_source", "extra_info")
     )
+    summary = [
+        {"diagnosis": name, "display_diagnosis": name, "count": cnt}
+        for name, cnt in display_counts.most_common()
+    ]
     class_stats = {
         cls: assigned_qs.filter(diagnosis_class=cls).count()
         for cls in ["normal", "mi", "mimic", "other"]
@@ -747,7 +764,7 @@ def diagnosis_summary(request):
     return Response({
         "total_patients":        assigned_qs.count(),
         "total_records":         ecg_count,
-        "by_diagnosis":          list(summary),
+        "by_diagnosis":          summary,
         "diagnosis_class_stats": class_stats,
     })
 
