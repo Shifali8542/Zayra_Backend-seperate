@@ -43,6 +43,7 @@ WHAT CHANGED vs BEFORE:
 import logging
 
 import wfdb
+from apps.patients.utils.signal_reader import read_ecg_record
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
@@ -159,10 +160,9 @@ def patient_ai_analysis(request, patient_id):
 
     # Step 1: Read ECG signal
     try:
-        record = wfdb.rdrecord(ecg_record.file_path)
-        signals = record.p_signal
-        channel_names = record.sig_name
-        sampling_rate = int(record.fs)
+        signals, fields = read_ecg_record(ecg_record.file_path)
+        channel_names = fields["sig_name"]
+        sampling_rate = int(fields["fs"])
     except Exception as e:
         logger.error(
             f"[AI Analysis] Could not read ECG file | "
@@ -281,10 +281,9 @@ def analyze_patient_st(request, patient_id):
         return Response({"error": "ECG record not found"}, status=status.HTTP_404_NOT_FOUND)
 
     try:
-        record        = wfdb.rdrecord(ecg_record.file_path)
-        signals       = record.p_signal
-        channel_names = record.sig_name
-        sampling_rate = int(record.fs)
+        signals, fields = read_ecg_record(ecg_record.file_path)
+        channel_names = fields["sig_name"]
+        sampling_rate = int(fields["fs"])
     except Exception as e:
         return Response(
             {"error": f"Could not read ECG file: {str(e)}"},
@@ -299,8 +298,7 @@ def analyze_patient_st(request, patient_id):
             status=status.HTTP_500_INTERNAL_SERVER_ERROR,
         )
 
-    fp          = ecg_record.file_path.lower()
-    data_source = "ptb_xl" if ("ptb-xl" in fp or "ptbxl" in fp) else "ptb_diagnostic"
+    data_source = ecg_record.patient.dataset_source or "ptb_diagnostic"
 
     st_result, created = STElevationResult.objects.update_or_create(
         ecg_record=ecg_record,
@@ -495,10 +493,9 @@ def patient_me_ai_analysis(request):
             })
 
     try:
-        record = wfdb.rdrecord(ecg_record.file_path)
-        signals = record.p_signal
-        channel_names = record.sig_name
-        sampling_rate = int(record.fs)
+        signals, fields = read_ecg_record(ecg_record.file_path)
+        channel_names = fields["sig_name"]
+        sampling_rate = int(fields["fs"])
     except Exception as e:
         logger.error(
             f"[AI Analysis /me/] Could not read ECG file | "

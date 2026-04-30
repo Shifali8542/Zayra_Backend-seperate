@@ -94,11 +94,12 @@ def _load_record(file_path: str):
     # ── Convert raw ADC → physical units (mV) ───────────────────
     # Without this, amplitude is wrong and normalization breaks
     if adc_gain and baseline:
-        for i in range(signal.shape[1]):
-            g = adc_gain[i] if i < len(adc_gain) else 1000.0
-            b = baseline[i] if i < len(baseline) else 0.0
-            if g != 0:
-                signal[:, i] = (signal[:, i] - b) / g
+            for i in range(signal.shape[1]):
+                g = float(adc_gain[i]) if i < len(adc_gain) else 1000.0
+                b = float(baseline[i]) if i < len(baseline) else 0.0
+                if g != 0:
+                    signal[:, i] = (signal[:, i] - b) / g
+                # if g == 0 leave the column as-is rather than producing inf
 
     # ── Build a minimal header-like object ───────────────────────
     class _MinimalHeader:

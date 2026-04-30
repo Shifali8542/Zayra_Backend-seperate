@@ -80,10 +80,12 @@ def _read_georgia_mat(mat_path: str, hea_path: str) -> Tuple[np.ndarray, Dict[st
     signals = raw.T                            # → (num_samples, 12)
 
     # Parse .hea to get fs, gain, baseline, lead names
-    fs, gain, baseline, sig_names = _parse_georgia_hea(hea_path, n_leads=signals.shape[1])
+    fs, gains, baselines, sig_names = _parse_georgia_hea(hea_path, n_leads=signals.shape[1])
 
-    # Convert ADC → mV:  mV = (raw - baseline) / gain
-    signals = (signals - baseline) / gain
+    # Convert ADC → mV per-lead — each lead has its own gain and baseline
+    gains_arr     = np.array(gains,     dtype=np.float64)   # shape (n_leads,)
+    baselines_arr = np.array(baselines, dtype=np.float64)   # shape (n_leads,)
+    signals = (signals - baselines_arr) / gains_arr          # broadcasts correctly
 
     # Replace any inf/nan from bad gain values
     signals = np.nan_to_num(signals, nan=0.0, posinf=0.0, neginf=0.0)
@@ -112,8 +114,8 @@ def _parse_georgia_hea(hea_path: str, n_leads: int) -> Tuple[int, float, float, 
     DEFAULT_LEAD_NAMES = ["I", "II", "III", "aVR", "aVL", "aVF", "V1", "V2", "V3", "V4", "V5", "V6"]
 
     fs = 500          # Georgia standard
-    gain = 1000.0     # ADC units per mV (Georgia standard)
-    baseline = 0.0
+    gains_default    = [1000.0] * n_leads
+    baselines_default = [0.0]   * n_leads
 
     sig_names = DEFAULT_LEAD_NAMES[:n_leads]
 
@@ -161,13 +163,13 @@ def _parse_georgia_hea(hea_path: str, n_leads: int) -> Tuple[int, float, float, 
             names.append(parts[-1] if parts else DEFAULT_LEAD_NAMES[len(names)])
 
         if gains:
-            gain = float(np.mean(gains))        # average across leads (usually same)
+            gains_default = gains
         if baselines:
-            baseline = float(np.mean(baselines))
+           baselines_default = baselines
         if names:
             sig_names = names[:n_leads]
 
     except Exception:
         pass  # return defaults if parsing fails
 
-    return fs, gain, baseline, sig_names
+    return fs, gains_default, baselines_default, sig_names

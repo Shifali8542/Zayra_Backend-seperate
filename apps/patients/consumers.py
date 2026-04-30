@@ -6,6 +6,7 @@ import asyncio
 import json
 import numpy as np
 import wfdb
+from .utils.signal_reader import read_ecg_record
 from channels.generic.websocket import AsyncWebsocketConsumer
 from channels.db import database_sync_to_async
 from .models import Patient, ECGRecord
@@ -110,14 +111,14 @@ class ECGStreamConsumer(AsyncWebsocketConsumer):
             raise ValueError("Patient or record not found")
 
         self.record_info = record_info
-        # wfdb is sync — run in thread pool to not block the event loop
+        # read_ecg_record is sync — run in thread pool to not block the event loop
+        # Handles Georgia (.mat) + PTB/PTB-XL/CPSC (wfdb) transparently
         loop = asyncio.get_event_loop()
-        record = await loop.run_in_executor(
-            None, wfdb.rdrecord, record_info["file_path"]
+        signals_and_fields = await loop.run_in_executor(
+            None, read_ecg_record, record_info["file_path"]
         )
-        # Store raw signals (integers) and the full record object
-        self.record  = record
-        raw_signals  = record.p_signal   # physical units (mV) via wfdb
+        raw_signals, _fields = signals_and_fields
+        self.record = None   # no longer a wfdb record object — fields stored below
 
         # Apply bandpass + baseline removal for clean display
         # Using same functions from Step 4 pipeline — no duplicate code
@@ -132,13 +133,13 @@ class ECGStreamConsumer(AsyncWebsocketConsumer):
             # If filter fails for any reason, fall back to raw signal
             self.signals = raw_signals
         self.fields = {
-            "fs": record.fs,
-            "n_sig": record.n_sig,
-            "sig_len": record.sig_len,
-            "sig_name": record.sig_name,
-            "adc_gain": record.adc_gain, 
-            "baseline": record.baseline, 
-            "units": record.units, 
+            "fs":       _fields["fs"],
+            "n_sig":    _fields["n_sig"],
+            "sig_len":  _fields["sig_len"],
+            "sig_name": _fields["sig_name"],
+            "adc_gain": _fields.get("adc_gain", [1000.0] * _fields["n_sig"]),
+            "baseline": _fields.get("baseline", [0.0]    * _fields["n_sig"]),
+            "units":    _fields["units"],
         }
 
     # Outgoing messages
